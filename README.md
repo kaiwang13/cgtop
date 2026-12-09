@@ -120,6 +120,9 @@ The default look uses colour only where it means something:
 * History is drawn in fine braille dots (two samples per cell) and faded, so the
   current values stand out.
 * Card titles sit on tabs; the selected server's tab is blue.
+* Numbers are bright and their units muted (`62`%, `69.1`/79.6G); the footer's
+  key hints are keycaps (and buttons); cards get a gutter wherever it costs no
+  detail, and long process lists a scrollbar.
 
 `--theme light` adapts it to light terminals, and `--theme classic` brings back the
 1.0 colours exactly. In `config.toml` you can pick a preset and override any colour,
@@ -132,7 +135,7 @@ gauges = "solid"                  # solid: one colour per gauge | gradient: colo
 warn_at = 85                      # memory gauges turn amber from here (%) …
 err_at = 95                       # … and red from here
 bar = "█"                         # glyph of gauge cells (default "▆")
-tabs = true                       # card titles on tabs (classic: false)
+tabs = true                       # tabs, keycaps, spaced cards, scrollbars (classic: false)
 history = "dots"                  # dots: braille curves | blocks: the classic sparklines
 accent = "#ff9e64"                # any role: text muted faint border accent label ok warn err
                                   #   gpu vram track panel note ink sel_bg sel_fg
@@ -154,7 +157,7 @@ collection or interpretation.
 | `SHM` | `/dev/shm` (tmpfs) used / size. This memory is held until the files are deleted. |
 | GPU row | index · utilisation bar, % and **history** · VRAM bar, used/total and **history** · temperature · power |
 | `util 1m` / `vram 1m` | how much time the history covers (two samples per cell, each the mean of a few) |
-| GPU charts | one curve per GPU, colours match the `0 1 2 …` legend |
+| GPU charts | one curve per GPU, colours match the `0 1 2 …` legend (short charts: the GPUs' average) |
 | colours | blue = load (CPU, GPU; brighter = busier) · violet = memory (MEM, SHM, VRAM), amber from 85 %, red from 95 % · history is faded |
 | green GPU index | Idle GPU (util < 10 % and VRAM < 5 %, configurable). Counted per server and in the header. |
 | status | `●` up · `◐` stale (no data for 5 s) · spinner = connecting · `✗` offline, with the reason and a retry countdown |

@@ -1,6 +1,6 @@
 //! Header (cluster totals), footer (keys, view, notes) and the help overlay.
 
-use super::draw::{bar, cell, fill, frame, text};
+use super::draw::{cell, fill, frame, text, text_right, value};
 use crate::app::App;
 use crate::data::model::Status;
 use crate::data::view::ClusterSummary;
@@ -33,48 +33,57 @@ pub fn header(buf: &mut Buffer, app: &App, now: Instant, w: i32) {
     }
     let limit = rx - 1;
     let mut x = text(buf, 0, 0, " cgtop ", pill(th, th.p.accent), 12) + 1;
-    let mut seg = |buf: &mut Buffer, s: &str, st: Style| -> bool {
-        if x + width(s) as i32 <= limit {
-            x = text(buf, x, 0, s, p(st), limit - x);
-            true
-        } else {
+    let units = th.dims_units();
+    // one header segment; with a unit style, "46" + "% avg" (unit muted)
+    let mut seg = |buf: &mut Buffer, s: &str, st: Style, unit: Option<Style>| -> bool {
+        if x + width(s) as i32 > limit {
             x = limit;
-            false
+            return false;
         }
+        x = match unit.filter(|_| units) {
+            Some(u) => value(buf, th, x, 0, s, p(st), p(u), limit - x),
+            None => text(buf, x, 0, s, p(st), limit - x),
+        };
+        true
     };
     let c = ClusterSummary::of(&app.hosts, &app.settings, now);
-    seg(buf, &format!("{} {} up", th.g.up, c.up), th.bold(th.p.ok));
+    seg(buf, &format!("{} {} up", th.g.up, c.up), th.bold(th.p.ok), None);
     if c.stale > 0 {
-        seg(buf, &format!("  {} {} stale", th.g.stale, c.stale), th.bold(th.p.warn));
+        seg(buf, &format!("  {} {} stale", th.g.stale, c.stale), th.bold(th.p.warn), None);
     }
     if c.connecting > 0 {
         let spin = th.status_icon(Status::Connecting(Default::default()));
-        seg(buf, &format!("  {spin} {} connecting", c.connecting), th.fg(th.p.accent));
+        seg(buf, &format!("  {spin} {} connecting", c.connecting), th.fg(th.p.accent), None);
     }
     if c.down > 0 {
-        seg(buf, &format!("  {} {} down", th.g.down, c.down), th.bold(th.p.err));
+        seg(buf, &format!("  {} {} down", th.g.down, c.down), th.bold(th.p.err), None);
     }
     let sep = format!("  {} ", th.g.vsep);
+    let muted = th.fg(th.p.muted);
     if c.gpus > 0 {
         let idle_style = if c.idle_gpus > 0 { th.bold(th.p.ok) } else { th.fg(th.p.faint) };
-        let _ = seg(buf, &sep, th.fg(th.p.border))
-            && seg(buf, "GPU ", th.fg(th.p.muted))
-            && seg(buf, &c.gpus.to_string(), th.bold(th.p.text))
-            && seg(buf, &format!(" {} ", th.g.dot), th.fg(th.p.muted))
-            && seg(buf, &format!("{} idle", c.idle_gpus), idle_style)
-            && seg(buf, &format!(" {} ", th.g.dot), th.fg(th.p.muted))
-            && seg(buf, &format!("{:.0}% avg", c.gpu_util), th.value(c.gpu_util / 100.0, &th.heat));
+        let util = c.gpu_util / 100.0;
+        let _ = seg(buf, &sep, th.fg(th.p.border), None)
+            && seg(buf, "GPU ", muted, None)
+            && seg(buf, &c.gpus.to_string(), th.bold(th.p.text), None)
+            && seg(buf, &format!(" {} ", th.g.dot), muted, None)
+            && seg(buf, &format!("{} idle", c.idle_gpus), idle_style, None)
+            && seg(buf, &format!(" {} ", th.g.dot), muted, None)
+            && seg(buf, &format!("{:.0}% avg", c.gpu_util), th.value(util, &th.heat), Some(th.unit(util, &th.heat)));
         if c.vram_total > 0.0 {
-            let _ = seg(buf, &sep, th.fg(th.p.border))
-                && seg(buf, "VRAM ", th.fg(th.p.muted))
-                && seg(buf, &fmt_pair(c.vram_used, c.vram_total), th.value(c.vram_used / c.vram_total, &th.cool));
+            let used = c.vram_used / c.vram_total;
+            let vram = fmt_pair(c.vram_used, c.vram_total);
+            let _ = seg(buf, &sep, th.fg(th.p.border), None)
+                && seg(buf, "VRAM ", muted, None)
+                && seg(buf, &vram, th.value(used, &th.cool), Some(th.unit(used, &th.cool)));
         }
     }
     if c.cores > 0 {
-        let _ = seg(buf, &sep, th.fg(th.p.border))
-            && seg(buf, "CPU ", th.fg(th.p.muted))
-            && seg(buf, &format!("{:.0}%", c.cpu_busy), th.value(c.cpu_busy / 100.0, &th.heat))
-            && seg(buf, &format!(" of {} cores", c.cores), th.fg(th.p.muted));
+        let busy = c.cpu_busy / 100.0;
+        let _ = seg(buf, &sep, th.fg(th.p.border), None)
+            && seg(buf, "CPU ", muted, None)
+            && seg(buf, &format!("{:.0}%", c.cpu_busy), th.value(busy, &th.heat), Some(th.unit(busy, &th.heat)))
+            && seg(buf, &format!(" of {} cores", c.cores), muted, None);
     }
 }
 
@@ -128,12 +137,18 @@ pub fn footer(
         ]
     };
     let (mut x, limit) = (1, w - mw - 1);
+    let caps = th.tabs && th.panel().is_some();
     for (k, d, code) in items {
-        if x + width(k) as i32 + 1 + width(&d) as i32 > limit {
+        let kw = width(k) as i32 + if caps { 2 } else { 0 };
+        if x + kw + 1 + width(&d) as i32 > limit {
             break;
         }
         let x0 = x;
-        x = text(buf, x, y, k, p(th.bold(th.p.accent)), limit - x);
+        x = if caps {
+            text(buf, x, y, &format!(" {k} "), th.bold(th.p.accent).bg(th.c(th.p.tab)), limit - x)
+        } else {
+            text(buf, x, y, k, p(th.bold(th.p.accent)), limit - x)
+        };
         x = text(buf, x + 1, y, &d, p(th.fg(th.p.muted)), limit - x);
         if let Some(code) = code {
             buttons.push((x0, x, y, code));
@@ -142,70 +157,101 @@ pub fn footer(
     }
 }
 
-const KEYS: [(&str, &str); 12] = [
-    ("q  Ctrl-C", "quit"),
-    ("arrows  hjkl", "move the selection"),
-    ("PgUp PgDn Home End", "jump"),
-    ("mouse", "click: select, or sort by a column · double-click: details · wheel"),
-    ("Enter  z", "details of the selected server: history, processes below"),
-    ("  ↑↓  PgUp PgDn", "  in details: move through the processes"),
-    ("  s  i  ←→  Esc", "  in details: sort cpu/mem/gpu/vram/pid · invert · server · back"),
-    ("v", "view: auto / cards / compact / rows / tiles"),
-    ("s", "sort servers: config / name / cpu / gpu (idle 1st) / vram (free 1st)"),
+type Keys = &'static [(&'static str, &'static str)];
+
+const OVERVIEW: Keys = &[
+    ("←↑↓→  hjkl", "move the selection; PgUp PgDn Home End jump"),
+    ("Enter  z", "a server's details: history and processes"),
+    ("v", "view: auto · cards · compact · rows · tiles"),
+    ("s", "sort servers: config · name · cpu · gpu · vram"),
     ("p  Space", "pause / resume the display"),
-    ("r", "reconnect offline servers now (else the selected one)"),
-    ("Ctrl-Z  Ctrl-L", "suspend to the shell / redraw"),
+    ("r", "reconnect offline servers (else the selected one)"),
+    ("q  Ctrl-C", "quit · Ctrl-Z suspend · Ctrl-L redraw"),
 ];
+const DETAILS: Keys = &[
+    ("↑↓  PgUp PgDn", "move through the processes"),
+    ("s  i", "sort cpu → mem → gpu → vram → pid · invert"),
+    ("←→", "previous / next server"),
+    ("Esc  Enter", "back to the overview"),
+];
+const MOUSE: Keys = &[
+    ("click", "select a server or process · a header sorts"),
+    ("click again", "reverse that sort"),
+    ("double-click", "a server's details"),
+    ("wheel", "scroll · the footer's key hints are buttons"),
+];
+
+/// Arrows spelled out in ASCII mode.
+fn key_text(th: &Theme, k: &str) -> String {
+    if !th.ascii {
+        return k.to_string();
+    }
+    k.replace("←↑↓→", "arrows").replace("↑↓", "up/down").replace("←→", "left/right").replace('→', ">")
+}
 
 pub fn help(buf: &mut Buffer, app: &App, w: i32, h: i32) {
     let th = &app.theme;
-    let bw = (w - 4).min(82);
-    let bh = (h - 2).min(KEYS.len() as i32 + 12);
+    let s = &app.settings;
+    // two columns of sections where the terminal is wide, else one
+    let two = w >= 146;
+    let colw = if two { 66 } else { (w - 8).clamp(20, 74) };
+    let kw = 16.min(colw / 3);
+    let left: [(&str, Keys); 2] = [("OVERVIEW", OVERVIEW), ("SERVER DETAILS", DETAILS)];
+    let tall = |secs: &[(&str, Keys)]| secs.iter().map(|(_, k)| 2 + k.len() as i32).sum::<i32>() - 1;
+    let legend_h = 1 + 5;
+    let right_h = tall(&[("MOUSE", MOUSE)]) + 1 + legend_h;
+    let content = if two { tall(&left).max(right_h) } else { tall(&left) + 1 + right_h };
+    let bw = if two { 2 * colw + 7 } else { colw + 4 };
+    let bh = (content + 4).min(h - 2);
     let (bx, by) = ((w - bw) / 2, ((h - bh) / 2).max(1));
     let panel = th.on_panel(th.fg(th.p.text));
     fill(buf, bx, by, bw, bh, " ", panel);
     frame(buf, th, bx, by, bw, bh, th.on_panel(th.bold(th.p.accent)));
     let title = format!(" cgtop {}  help ", env!("CARGO_PKG_VERSION"));
     text(buf, bx + 3, by, &title, th.on_panel(th.bold(th.p.accent)), bw - 6);
-    let mut y = by + 2;
     let bottom = by + bh - 1;
-    let heading = |buf: &mut Buffer, y: i32, s: &str| {
-        text(buf, bx + 3, y, s, th.on_panel(th.bold(th.p.faint)), bw - 6);
-    };
-    heading(buf, y, "KEYS");
-    y += 1;
-    for (k, d) in KEYS {
-        if y >= bottom {
-            return;
+    text_right(buf, bx + bw - 3, bottom, " any key or click closes ", th.on_panel(th.fg(th.p.faint)));
+    let heading = |buf: &mut Buffer, x: i32, y: i32, s: &str| {
+        if y < bottom {
+            text(buf, x, y, s, th.on_panel(th.bold(th.p.faint)), colw);
         }
-        text(buf, bx + 3, y, k, th.on_panel(th.bold(th.p.accent)), 21);
-        text(buf, bx + 25, y, &truncate(d, (bw - 28).max(0) as usize, th.g.ellipsis), panel, bw - 28);
+    };
+    let keys = |buf: &mut Buffer, x: i32, mut y: i32, title: &str, list: Keys| -> i32 {
+        heading(buf, x, y, title);
         y += 1;
+        for (k, d) in list {
+            if y < bottom {
+                text(buf, x, y, &key_text(th, k), th.on_panel(th.bold(th.p.accent)), kw - 1);
+                let room = (colw - kw).max(0);
+                text(buf, x + kw, y, &truncate(&key_text(th, d), room as usize, th.g.ellipsis), panel, room);
+            }
+            y += 1;
+        }
+        y + 1
+    };
+    let (mut x, mut y) = (bx + 2, by + 2);
+    for (title, list) in left {
+        y = keys(buf, x, y, title, list);
     }
+    if two {
+        (x, y) = (bx + 2 + colw + 3, by + 2);
+    }
+    y = keys(buf, x, y, "MOUSE", MOUSE);
+    heading(buf, x, y, "LEGEND");
     y += 1;
-    if y < bottom {
-        heading(buf, y, "LEGEND");
-        y += 1;
-    }
+    let desc_x = x + 28;
+    let room = (colw - 28).max(0);
     for (label, desc, m) in th.legend() {
         if y >= bottom {
             return;
         }
-        for i in 0..14 {
-            cell(buf, bx + 3 + i, y, &th.bar, th.on_panel(th.fg(m.at(i as f64 / 13.0))));
+        for i in 0..10 {
+            cell(buf, x + i, y, &th.bar, th.on_panel(th.fg(m.at(i as f64 / 9.0))));
         }
-        text(buf, bx + 18, y, label, th.on_panel(th.bold(th.p.accent)), 16);
-        text(
-            buf,
-            bx + 35,
-            y,
-            &truncate(&desc, (bw - 38).max(0) as usize, th.g.ellipsis),
-            th.on_panel(th.fg(th.p.muted)),
-            bw - 38,
-        );
+        text(buf, x + 11, y, label, th.on_panel(th.bold(th.p.accent)), 15);
+        text(buf, desc_x, y, &truncate(&desc, room as usize, th.g.ellipsis), th.on_panel(th.fg(th.p.muted)), room);
         y += 1;
     }
-    let s = &app.settings;
     let rest = [
         (
             "green GPU index".to_string(),
@@ -217,22 +263,14 @@ pub fn help(buf: &mut Buffer, app: &App, w: i32, h: i32) {
             "up / stale / connecting / offline".to_string(),
             th.p.text,
         ),
-        ("all servers".to_string(), "auto view always fits every server on this screen".to_string(), th.p.text),
+        ("all servers".to_string(), "the auto view fits every server".to_string(), th.p.text),
     ];
     for (k, d, col) in rest {
         if y >= bottom {
             return;
         }
-        text(buf, bx + 3, y, &k, th.on_panel(th.bold(col)), 21);
-        text(
-            buf,
-            bx + 25,
-            y,
-            &truncate(&d, (bw - 28).max(0) as usize, th.g.ellipsis),
-            th.on_panel(th.fg(th.p.muted)),
-            bw - 28,
-        );
+        text(buf, x, y, &k, th.on_panel(th.bold(col)), 25);
+        text(buf, desc_x, y, &truncate(&d, room as usize, th.g.ellipsis), th.on_panel(th.fg(th.p.muted)), room);
         y += 1;
     }
-    let _ = bar;
 }

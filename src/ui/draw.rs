@@ -19,6 +19,50 @@ pub fn cell(buf: &mut Buffer, x: i32, y: i32, sym: &str, st: Style) {
     c.modifier = st.add_modifier;
 }
 
+/// `"62%"` → (`"62"`, `"%"`), `"69.1/79.6G"` → (`"69.1"`, `"/79.6G"`), `"13G"` →
+/// (`"13"`, `"G"`); text without digits stays whole.
+pub fn split_unit(s: &str) -> (&str, &str) {
+    let digits_end = |t: &str| t.rfind(|c: char| c.is_ascii_digit()).map(|i| i + 1);
+    match s.find('/') {
+        Some(i) if digits_end(&s[..i]).is_some() => s.split_at(i),
+        _ => s.split_at(digits_end(s).unwrap_or(s.len())),
+    }
+}
+
+/// A number with its unit; the unit in `unit` style where the look mutes units.
+#[allow(clippy::too_many_arguments)]
+pub fn value(buf: &mut Buffer, th: &Theme, x: i32, y: i32, s: &str, st: Style, unit: Style, maxw: i32) -> i32 {
+    if !th.dims_units() {
+        return text(buf, x, y, s, st, maxw);
+    }
+    let (num, rest) = split_unit(s);
+    let nx = text(buf, x, y, num, st, maxw);
+    text(buf, nx, y, rest, unit, maxw - (nx - x))
+}
+
+/// `value`, right-aligned to end just before `right`.
+pub fn value_right(buf: &mut Buffer, th: &Theme, right: i32, y: i32, s: &str, st: Style, unit: Style) -> i32 {
+    let w = crate::util::width(s) as i32;
+    value(buf, th, right - w, y, s, st, unit, w);
+    right - w
+}
+
+/// Slim vertical scrollbar, `h` cells tall: `shown` of `total` rows from `offset`.
+#[allow(clippy::too_many_arguments)]
+pub fn scrollbar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, h: i32, offset: usize, shown: usize, total: usize) {
+    if h <= 0 || total <= shown {
+        return;
+    }
+    let thumb = (h as usize * shown).div_ceil(total).clamp(1, h as usize) as i32;
+    let room = (h - thumb) as f64;
+    let top = (offset.min(total - shown) as f64 / (total - shown) as f64 * room).round() as i32;
+    let (rail, grip) = if th.ascii { ("|", "#") } else { ("│", "┃") };
+    for i in 0..h {
+        let on = (top..top + thumb).contains(&i);
+        cell(buf, x, y + i, if on { grip } else { rail }, th.fg(if on { th.p.muted } else { th.p.track }));
+    }
+}
+
 /// Write `s` at (x, y), at most `maxw` cells; returns the x after the text.
 pub fn text(buf: &mut Buffer, x: i32, y: i32, s: &str, st: Style, maxw: i32) -> i32 {
     let a = buf.area;

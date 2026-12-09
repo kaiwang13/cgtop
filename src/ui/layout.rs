@@ -136,11 +136,12 @@ pub fn compact_h(s: &Shape, w: i32) -> i32 {
 type HeightFn<'a> = &'a dyn Fn(&Shape, i32) -> i32;
 
 /// Best column count for a grid of boxes that fits in `h`: (cols, total height).
-fn grid(shapes: &[Shape], w: i32, h: i32, min_w: i32, pref_w: i32, height: HeightFn) -> Option<(usize, i32)> {
+#[allow(clippy::too_many_arguments)]
+fn grid(shapes: &[Shape], w: i32, h: i32, min_w: i32, pref_w: i32, height: HeightFn, gap: i32) -> Option<(usize, i32)> {
     let n = shapes.len();
     let mut best: Option<(i32, usize, i32)> = None;
     for cols in 1..=n {
-        let cw = w / cols as i32;
+        let cw = (w - gap * (cols as i32 - 1)) / cols as i32;
         if cw < min_w {
             break;
         }
@@ -160,9 +161,10 @@ fn grid(shapes: &[Shape], w: i32, h: i32, min_w: i32, pref_w: i32, height: Heigh
     best.map(|(_, c, t)| (c, t))
 }
 
-fn place_grid(shapes: &[Shape], w: i32, cols: usize, height: HeightFn, extra: i32) -> (Vec<Place>, i32) {
-    let base = w / cols as i32;
-    let rem = w % cols as i32;
+fn place_grid(shapes: &[Shape], w: i32, cols: usize, height: HeightFn, extra: i32, gap: i32) -> (Vec<Place>, i32) {
+    let avail = w - gap * (cols as i32 - 1);
+    let base = avail / cols as i32;
+    let rem = avail % cols as i32;
     let mut places = Vec::with_capacity(shapes.len());
     let mut y = 0;
     for (r, row) in shapes.chunks(cols).enumerate() {
@@ -171,7 +173,7 @@ fn place_grid(shapes: &[Shape], w: i32, cols: usize, height: HeightFn, extra: i3
         for c in 0..row.len() {
             let cw = base + i32::from((c as i32) < rem);
             places.push(Place { pos: r * cols + c, x, y, w: cw, h: rh });
-            x += cw;
+            x += cw + gap;
         }
         y += rh;
     }
@@ -179,8 +181,16 @@ fn place_grid(shapes: &[Shape], w: i32, cols: usize, height: HeightFn, extra: i3
 }
 
 #[allow(clippy::too_many_arguments)]
-fn boxes(level: Level, shapes: &[Shape], w: i32, cols: usize, gc: usize, height: HeightFn, extra: i32, h: i32) -> Plan {
-    let (places, total) = place_grid(shapes, w, cols, height, extra);
+fn boxes(
+    level: Level,
+    shapes: &[Shape],
+    (w, h, gap): (i32, i32, i32),
+    cols: usize,
+    gc: usize,
+    height: HeightFn,
+    extra: i32,
+) -> Plan {
+    let (places, total) = place_grid(shapes, w, cols, height, extra, gap);
     Plan {
         level,
         places,
@@ -193,26 +203,26 @@ fn boxes(level: Level, shapes: &[Shape], w: i32, cols: usize, gc: usize, height:
     }
 }
 
-fn cards(shapes: &[Shape], w: i32, h: i32, gc: usize, fill: bool, overflow: bool) -> Option<Plan> {
+fn cards(shapes: &[Shape], w: i32, h: i32, gc: usize, fill: bool, overflow: bool, gap: i32) -> Option<Plan> {
     let hf = move |s: &Shape, _w: i32| card_h(s, gc);
-    let (cols, total) = match grid(shapes, w, h, card_min_w(gc), CARD_PREF_W, &hf) {
+    let (cols, total) = match grid(shapes, w, h, card_min_w(gc), CARD_PREF_W, &hf, gap) {
         Some(x) => x,
-        None if overflow => ((w / card_min_w(gc)).clamp(1, shapes.len() as i32) as usize, h),
+        None if overflow => (((w + gap) / (card_min_w(gc) + gap)).clamp(1, shapes.len() as i32) as usize, h),
         None => return None,
     };
     let nrows = shapes.len().div_ceil(cols) as i32;
     let extra = if fill { ((h - total) / nrows).clamp(0, MAX_EXTRA) } else { 0 };
-    Some(boxes(Level::Cards, shapes, w, cols, gc, &hf, extra, h))
+    Some(boxes(Level::Cards, shapes, (w, h, gap), cols, gc, &hf, extra))
 }
 
-fn compact(shapes: &[Shape], w: i32, h: i32, overflow: bool) -> Option<Plan> {
+fn compact(shapes: &[Shape], w: i32, h: i32, overflow: bool, gap: i32) -> Option<Plan> {
     let hf = |s: &Shape, cw: i32| compact_h(s, cw);
-    let cols = match grid(shapes, w, h, COMPACT_MIN_W, COMPACT_PREF_W, &hf) {
+    let cols = match grid(shapes, w, h, COMPACT_MIN_W, COMPACT_PREF_W, &hf, gap) {
         Some((c, _)) => c,
-        None if overflow => (w / COMPACT_MIN_W).clamp(1, shapes.len() as i32) as usize,
+        None if overflow => ((w + gap) / (COMPACT_MIN_W + gap)).clamp(1, shapes.len() as i32) as usize,
         None => return None,
     };
-    Some(boxes(Level::Compact, shapes, w, cols, 1, &hf, 0, h))
+    Some(boxes(Level::Compact, shapes, (w, h, gap), cols, 1, &hf, 0))
 }
 
 fn rows(n: usize, w: i32, h: i32, overflow: bool) -> Option<Plan> {
@@ -274,6 +284,24 @@ fn tiles(n: usize, w: i32, h: i32, two_line: bool, overflow: bool) -> Option<Pla
 /// Choose the layout for `shapes` (in display order) inside a `w`×`h` body.
 /// `fill` hands spare rows to full cards (per-core strips, history graphs).
 pub fn plan(shapes: &[Shape], w: i32, h: i32, mode: ViewMode, fill: bool) -> Plan {
+    plan_with(shapes, w, h, mode, fill, 0)
+}
+
+/// `plan` with a one-column gutter between cards where that costs nothing: the
+/// same level, columns and GPU columns as without it (else no gutter).
+pub fn plan_spaced(shapes: &[Shape], w: i32, h: i32, mode: ViewMode, fill: bool) -> Plan {
+    let tight = plan_with(shapes, w, h, mode, fill, 0);
+    if !matches!(tight.level, Level::Cards | Level::Compact) {
+        return tight;
+    }
+    let airy = plan_with(shapes, w, h, mode, fill, 1);
+    let same = (airy.level, airy.grid_cols, airy.gpu_cols, airy.fits)
+        == (tight.level, tight.grid_cols, tight.gpu_cols, tight.fits);
+    if same { airy } else { tight }
+}
+
+/// `plan` with a `gap`-column gutter between cards.
+pub fn plan_with(shapes: &[Shape], w: i32, h: i32, mode: ViewMode, fill: bool, gap: i32) -> Plan {
     let n = shapes.len();
     if n == 0 || w <= 0 || h <= 0 {
         return Plan {
@@ -288,21 +316,23 @@ pub fn plan(shapes: &[Shape], w: i32, h: i32, mode: ViewMode, fill: bool) -> Pla
         };
     }
     let found = match mode {
-        ViewMode::Auto => cards(shapes, w, h, 1, fill, false)
-            .or_else(|| cards(shapes, w, h, 2, fill, false))
-            .or_else(|| compact(shapes, w, h, false))
+        ViewMode::Auto => cards(shapes, w, h, 1, fill, false, gap)
+            .or_else(|| cards(shapes, w, h, 2, fill, false, gap))
+            .or_else(|| compact(shapes, w, h, false, gap))
             .or_else(|| rows(n, w, h, false))
             .or_else(|| tiles(n, w, h, true, false))
             .or_else(|| tiles(n, w, h, false, false)),
-        ViewMode::Cards => cards(shapes, w, h, 1, fill, false).or_else(|| cards(shapes, w, h, 2, fill, false)),
-        ViewMode::Compact => compact(shapes, w, h, false),
+        ViewMode::Cards => {
+            cards(shapes, w, h, 1, fill, false, gap).or_else(|| cards(shapes, w, h, 2, fill, false, gap))
+        }
+        ViewMode::Compact => compact(shapes, w, h, false, gap),
         ViewMode::Rows => rows(n, w, h, false),
         ViewMode::Tiles => tiles(n, w, h, true, false).or_else(|| tiles(n, w, h, false, false)),
     };
     found.unwrap_or_else(|| {
         let p = match mode {
-            ViewMode::Cards => cards(shapes, w, h, 1, false, true),
-            ViewMode::Compact => compact(shapes, w, h, true),
+            ViewMode::Cards => cards(shapes, w, h, 1, false, true, gap),
+            ViewMode::Compact => compact(shapes, w, h, true, gap),
             ViewMode::Rows => rows(n, w, h, true),
             ViewMode::Auto | ViewMode::Tiles => tiles(n, w, h, false, true),
         };
@@ -360,6 +390,25 @@ mod tests {
         assert_eq!(plan(&s8(60), 200, 48, ViewMode::Auto, true).level, Level::Rows);
         let p = plan(&s8(300), 200, 48, ViewMode::Auto, true);
         assert!(matches!(p.level, Level::Tiles | Level::Micro) && p.fits);
+    }
+
+    #[test]
+    fn gutters_never_cost_detail() {
+        let shapes: Vec<Shape> = (0..6).map(|i| Shape { ngpu: if i % 3 == 0 { 0 } else { 8 }, gerr: false }).collect();
+        for w in (60..=260).step_by(7) {
+            for h in [24, 30, 40, 50] {
+                let tight = plan(&shapes, w, h, ViewMode::Auto, true);
+                let spaced = plan_spaced(&shapes, w, h, ViewMode::Auto, true);
+                assert_eq!(
+                    (spaced.level, spaced.grid_cols, spaced.gpu_cols),
+                    (tight.level, tight.grid_cols, tight.gpu_cols)
+                );
+                check(&spaced, shapes.len(), w, h);
+            }
+        }
+        // where there is room, the cards are spaced
+        let p = plan_spaced(&shapes, 200, 50, ViewMode::Auto, true);
+        assert!(p.places.windows(2).any(|ab| ab[0].y == ab[1].y && ab[1].x == ab[0].x + ab[0].w + 1), "{p:?}");
     }
 
     #[test]

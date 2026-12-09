@@ -6,7 +6,7 @@
 //! Micro tile (one line): status, name, per-GPU strip (or CPU % without GPUs).
 
 use super::card::Ctx;
-use super::draw::{cell, level, text, text_right};
+use super::draw::{cell, level, text, value_right};
 use crate::data::model::{HostState, Status};
 use crate::util::{fmt_pct, truncate, truncate_middle};
 use ratatui::buffer::Buffer;
@@ -70,10 +70,12 @@ pub fn tile(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, s
     }
     let f = &h.frame;
     let cpu = f.cpu.map(|c| c / 100.0);
-    text_right(buf, x + w, y, &fmt_pct(cpu), cpu.map(|c| th.value(c, &th.heat)).unwrap_or_default());
+    let (cs, cu) = cpu.map(|c| (th.value(c, &th.heat), th.unit(c, &th.heat))).unwrap_or_default();
+    value_right(buf, th, x + w, y, &fmt_pct(cpu), cs, cu);
     let mem = f.mem_frac();
     let mem_s = fmt_pct(mem);
-    text_right(buf, x + w, y + 1, &mem_s, mem.map(|m| th.value(m, &th.cool)).unwrap_or_default());
+    let (ms, mu) = mem.map(|m| (th.value(m, &th.cool), th.unit(m, &th.cool))).unwrap_or_default();
+    value_right(buf, th, x + w, y + 1, &mem_s, ms, mu);
     if f.gpus.is_empty() {
         text(buf, x, y + 1, "no GPU", th.fg(th.p.faint), w - 5);
     } else {
@@ -116,6 +118,7 @@ pub fn micro(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, 
         strip(buf, cx, h, x + w - tail, y, tail);
     } else {
         let cpu = h.frame.cpu.map(|c| c / 100.0);
-        text_right(buf, x + w, y, &fmt_pct(cpu), cpu.map(|c| th.value(c, &th.heat)).unwrap_or_default());
+        let (cs, cu) = cpu.map(|c| (th.value(c, &th.heat), th.unit(c, &th.heat))).unwrap_or_default();
+        value_right(buf, th, x + w, y, &fmt_pct(cpu), cs, cu);
     }
 }

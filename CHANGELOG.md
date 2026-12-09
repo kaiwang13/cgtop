@@ -36,6 +36,11 @@
   GPU, user, command, state, threads, PID), a second click reverses it; ▼/▲ marks
   the direction; `i` inverts from the keyboard.  Processes without a value stay
   last, and a sort change shows the top of the list.
+- Visual polish: bright numbers with muted units; keycap key hints; one-column
+  gutters between cards wherever they cost no detail; a scrollbar for long process
+  lists; a sectioned help that fits (two columns on wide terminals); short GPU
+  charts show the GPUs' average instead of tangled curves; rounded time spans;
+  a centred message when the window is too small.
 - The demo simulates steady GPU load with periodic dips, like real training jobs.
 
 ## 1.0.0

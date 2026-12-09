@@ -25,22 +25,25 @@ pub fn natural_height(app: &App, w: u16) -> u16 {
     }
     let order = app.ordered(Instant::now());
     let shapes: Vec<_> = order.iter().map(|&i| card::shape(&app.hosts[i])).collect();
-    let p = layout::plan(&shapes, w as i32, 100_000, app.view, false);
+    let p = plan(app, &shapes, w as i32, 100_000, false);
     (p.total_h.max(1) + 2).min(u16::MAX as i32) as u16
 }
 
 pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let (w, h) = (area.width as i32, area.height as i32);
     if w < 32 || h < 6 {
-        let msg = format!("cgtop: window too small ({w}x{h})");
-        draw::text(
-            buf,
-            0,
-            0,
-            &crate::util::truncate(&msg, w.max(0) as usize, "…"),
-            app.theme.bold(app.theme.p.warn),
-            w,
-        );
+        // centred, with what it needs
+        let th = &app.theme;
+        let lines = [
+            ("window too small".to_string(), th.bold(th.p.warn)),
+            (format!("{w}×{h} · cgtop needs 32×6"), th.fg(th.p.muted)),
+        ];
+        let top = (h - lines.len() as i32) / 2;
+        for (k, (msg, st)) in lines.iter().enumerate() {
+            let msg = crate::util::truncate(msg, w.max(0) as usize, "…");
+            let x = ((w - crate::util::width(&msg) as i32) / 2).max(0);
+            draw::text(buf, x, top.max(0) + k as i32, &msg, *st, w);
+        }
         app.hits = Hits::default();
         return;
     }
@@ -55,7 +58,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let detail_note = app.detail.is_some().then(|| detail::prepare(app, w, bh, now));
     let plan = (app.detail.is_none() && !order.is_empty()).then(|| {
         let shapes: Vec<_> = order.iter().map(|&i| card::shape(&app.hosts[i])).collect();
-        layout::plan(&shapes, w, bh, app.view, true)
+        plan(app, &shapes, w, bh, true)
     });
     let mut note = app.note.clone();
     if let Some(p) = &plan {
@@ -156,6 +159,16 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
         hits
     };
     app.hits = hits;
+}
+
+/// The layout: with gutters between cards in the modern looks (where they
+/// cost no detail), edge to edge in classic.
+fn plan(app: &App, shapes: &[layout::Shape], w: i32, h: i32, fill: bool) -> layout::Plan {
+    if app.theme.tabs {
+        layout::plan_spaced(shapes, w, h, app.view, fill)
+    } else {
+        layout::plan(shapes, w, h, app.view, fill)
+    }
 }
 
 /// Run one host's drawing; a bug in it must not take the whole monitor down.

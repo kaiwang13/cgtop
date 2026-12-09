@@ -3,7 +3,7 @@
 //! per-process VRAM and SM utilisation from NVML), sorted and scrollable.
 
 use super::card::Ctx;
-use super::draw::{fill, text, text_right};
+use super::draw::{fill, scrollbar, text, text_right, value_right};
 use crate::app::{App, ProcSort, TableHits};
 use crate::data::model::Status;
 use crate::data::protocol::Proc;
@@ -144,10 +144,16 @@ pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) -> 
     let mem_total = host.frame.mem.map(|m| m[0]).unwrap_or(0.0);
     let vis = (ht - 1) as usize;
     let order = app.sorted_procs(d.host);
+    // modern looks: a slim scrollbar in the last column when the list is longer
+    let bar = th.tabs && order.len() > vis;
+    let rw = if bar { w - 1 } else { w };
     for (row, &k) in order.iter().skip(d.offset).take(vis).enumerate() {
         let selected = d.offset + row == d.sel;
-        proc_row(buf, th, &list.procs[k], &cols, cmd_x, y + 1 + row as i32, w, selected, mem_total);
+        proc_row(buf, th, &list.procs[k], &cols, cmd_x, y + 1 + row as i32, rw, selected, mem_total);
         hits.rows = row as i32 + 1;
+    }
+    if bar {
+        scrollbar(buf, th, w - 1, y + 1, vis as i32, d.offset, vis, order.len());
     }
     Some(hits)
 }
@@ -210,7 +216,9 @@ fn proc_row(
             },
             _ => (String::new(), Style::new()),
         };
-        if c.right {
+        if c.right && !sel && matches!(c.name, "RSS" | "VRAM") {
+            value_right(buf, th, x + c.w, y, &s, st, th.fg(th.p.muted)); // "13" + "G"
+        } else if c.right {
             text_right(buf, x + c.w, y, &s, pick(st));
         } else {
             text(buf, x, y, &s, pick(st), c.w);

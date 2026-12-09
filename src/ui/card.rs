@@ -2,14 +2,14 @@
 //! nvtop-style per-GPU charts — also the top of the detail view) and compact
 //! (metrics line + GPU cell grid).
 
-use super::draw::{bar, buckets, cell, cores, fill, frame, graph, line_chart, spark_vals, text, text_right};
+use super::draw::{bar, buckets, cell, cores, fill, frame, graph, line_chart, spark_vals, text, text_right, value};
 use super::layout::{self, Shape};
 use crate::data::config::Settings;
 use crate::data::model::{HostState, Status};
 use crate::data::protocol::GpuStat;
 use crate::data::view;
 use crate::ui::theme::{Meter, Rgb, Theme};
-use crate::util::{fmt_dur, fmt_pct, truncate, truncate_middle, width, wrap};
+use crate::util::{fmt_pct, truncate, truncate_middle, width, wrap};
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
 use std::collections::VecDeque;
@@ -236,7 +236,8 @@ pub fn card(
         text(buf, ix, yy, label, th.label(), 3);
         bar(buf, th, ix + 4, yy, bw, frac, grad);
         let pst = frac.map(|fr| th.value(fr, grad)).unwrap_or_else(|| th.fg(th.p.faint));
-        text(buf, ix + 5 + bw, yy, &fmt_pct(frac), pst, 4);
+        let ust = frac.map(|fr| th.unit(fr, grad)).unwrap_or(pst);
+        value(buf, th, ix + 5 + bw, yy, &fmt_pct(frac), pst, ust, 4);
         if rw > 0 && !txt.is_empty() {
             text_right(buf, ix + iw, yy, txt, th.fg(th.p.muted));
         }
@@ -345,7 +346,7 @@ fn separator(
     }
     // label the history columns when they do not collide with the texts above
     if cols.us > 0 && !f.gpus.is_empty() {
-        let win = fmt_dur(cols.window(cx.s.interval));
+        let win = th.span(cols.window(cx.s.interval));
         let (ux, vx) = cols.history_x();
         let mut free_from = left_end + 1;
         for c in 0..gc as i32 {
@@ -376,7 +377,8 @@ fn gpu_row(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, g: &GpuStat, x: 
     bar(buf, th, px, y, c.ub, uf, &th.heat);
     px += c.ub;
     let ust = uf.map(|u| th.value(u, &th.heat)).unwrap_or_else(|| th.fg(th.p.faint));
-    text(buf, px, y, &format!(" {}", fmt_pct(uf)), ust, 5);
+    let uu = uf.map(|u| th.unit(u, &th.heat)).unwrap_or(ust);
+    value(buf, th, px, y, &format!(" {}", fmt_pct(uf)), ust, uu, 5);
     px += 5;
     if c.us > 0 {
         let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.us as usize * c.per)).unwrap_or_default();
@@ -386,7 +388,8 @@ fn gpu_row(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, g: &GpuStat, x: 
     px += 2;
     bar(buf, th, px, y, c.vb, g.mem_frac(), &th.cool);
     px += c.vb;
-    text(buf, px, y, &format!(" {:>width$}", view::vram_text(g), width = c.vw as usize), th.fg(th.p.text), 1 + c.vw);
+    let vram = format!(" {:>width$}", view::vram_text(g), width = c.vw as usize);
+    value(buf, th, px, y, &vram, th.fg(th.p.text), th.fg(th.p.muted), 1 + c.vw);
     px += 1 + c.vw;
     if c.vs > 0 {
         let vals =
@@ -495,7 +498,18 @@ fn history(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, ht
 fn gpu_chart(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, ht: i32, mem: bool) {
     let th = cx.th;
     let hists = if mem { &h.gpu_mem_hist } else { &h.gpu_hist };
-    let span = format!("last {}", fmt_dur((w as f64 * 2.0 * cx.s.interval) as u64));
+    let span = format!("last {}", th.span((w as f64 * 2.0 * cx.s.interval) as u64));
+    if th.dots && ht <= 4 && hists.len() > 1 {
+        // too short for one readable curve per GPU: their average, as one area
+        let n = hists.iter().map(|v| v.len()).min().unwrap_or(0);
+        let avg: VecDeque<f32> =
+            (0..n).map(|i| hists.iter().map(|v| v[v.len() - n + i]).sum::<f32>() / hists.len() as f32).collect();
+        let lx = text(buf, x, y, if mem { "VRAM %" } else { "GPU util %" }, th.label(), w) + 1;
+        text(buf, lx, y, "avg", th.fg(th.p.muted), 3);
+        text_right(buf, x + w, y, &span, th.fg(th.p.faint));
+        graph(buf, th, x, y + 1, w, ht - 1, &avg, if mem { &th.cool } else { &th.heat });
+        return;
+    }
     let legend_end = x + w - width(&span) as i32 - 1;
     let mut lx = text(buf, x, y, if mem { "VRAM %" } else { "GPU util %" }, th.label(), w) + 1;
     for i in 0..hists.len() {
@@ -525,9 +539,10 @@ fn area_panel(
     let th = cx.th;
     let cur = hist.back().copied().unwrap_or(0.0) as f64;
     let lx = text(buf, x, y, label, th.label(), 3);
-    text(buf, lx + 1, y, &format!("{cur:.0}%"), th.value(cur / 100.0, grad), 5);
+    let f = cur / 100.0;
+    value(buf, th, lx + 1, y, &format!("{cur:.0}%"), th.value(f, grad), th.unit(f, grad), 5);
     let per = if th.dots { 2.0 } else { 1.0 };
-    let span = format!("last {}", fmt_dur((w as f64 * per * cx.s.interval) as u64));
+    let span = format!("last {}", th.span((w as f64 * per * cx.s.interval) as u64));
     text_right(buf, x + w, y, &span, th.fg(th.p.faint));
     graph(buf, th, x, y + 1, w, ht - 1, hist, grad);
 }
@@ -571,7 +586,8 @@ pub fn compact(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32
             sx + 4
         };
         let pst = frac.map(|fr| th.value(fr, grad)).unwrap_or_else(|| th.fg(th.p.faint));
-        text(buf, px, top, &fmt_pct(*frac), pst, 4);
+        let ust = frac.map(|fr| th.unit(fr, grad)).unwrap_or(pst);
+        value(buf, th, px, top, &fmt_pct(*frac), pst, ust, 4);
     }
     if f.gpus.is_empty() {
         if let Some(e) = &f.gpu_error {
@@ -617,7 +633,8 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     bar(buf, th, c, y, ub, uf, &th.heat);
     c += ub;
     let ust = uf.map(|u| th.value(u, &th.heat)).unwrap_or_else(|| th.fg(th.p.faint));
-    text(buf, c, y, &format!(" {}", fmt_pct(uf)), ust, 5);
+    let uu = uf.map(|u| th.unit(u, &th.heat)).unwrap_or(ust);
+    value(buf, th, c, y, &format!(" {}", fmt_pct(uf)), ust, uu, 5);
     c += 5;
     if s > 0 {
         let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, kk, (s * per) as usize)).unwrap_or_default();
@@ -627,7 +644,7 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     c += 1;
     bar(buf, th, c, y, vb, g.mem_frac(), &th.cool);
     c += vb;
-    text(buf, c, y, &format!(" {used:>5}"), th.fg(th.p.text), 6);
+    value(buf, th, c, y, &format!(" {used:>5}"), th.fg(th.p.text), th.fg(th.p.muted), 6);
     c += 6;
     if s > 0 {
         let vals = h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, kk, (s * per) as usize)).unwrap_or_default();

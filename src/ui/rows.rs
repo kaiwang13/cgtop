@@ -2,11 +2,11 @@
 //! All rows of a column share one `RowFmt` so the fields line up.
 
 use super::card::Ctx;
-use super::draw::{bar, cell, level, text};
+use super::draw::{bar, cell, fill, level, text, value};
 use crate::data::model::{HostState, Status};
 use crate::util::{fmt_pair, fmt_pct, truncate, truncate_middle, width};
 use ratatui::buffer::Buffer;
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowFmt {
@@ -82,7 +82,13 @@ pub fn fmt_for(w: i32, maxg: usize, name_w: usize) -> RowFmt {
 
 pub fn header(buf: &mut Buffer, cx: &Ctx, f: &RowFmt, x: i32, y: i32, w: i32) {
     let th = cx.th;
-    let hs = th.bold(th.p.faint);
+    // modern looks: the column titles sit on a band, like the process table's
+    let hs = if th.tabs {
+        fill(buf, x, y, w, 1, " ", th.on_panel(Style::new()));
+        th.on_panel(th.bold(th.p.muted))
+    } else {
+        th.bold(th.p.faint)
+    };
     let [c_cpu, c_mem, c_shm, c_gpu, c_vram] = f.cols();
     text(buf, x + 3, y, "HOST", hs, f.nw);
     text(buf, x + c_cpu, y, "CPU", hs, w - c_cpu);
@@ -138,7 +144,8 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
         }
         let px = if f.b > 0 { x + c + f.b + 1 } else { x + c };
         let pst = frac.map(|v| th.value(v, grad)).unwrap_or_else(|| th.fg(th.p.faint));
-        text(buf, px, y, &fmt_pct(frac), pst, 4);
+        let ust = frac.map(|v| th.unit(v, grad)).unwrap_or(pst);
+        value(buf, th, px, y, &fmt_pct(frac), pst, ust, 4);
     }
     if !f.gpu {
         return;
@@ -174,7 +181,7 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
     if f.vtext {
         let (u, t) = h.vram();
         let vx = x + c_vram + if f.vstrip { f.maxg * f.per + 1 } else { 0 };
-        text(buf, vx, y, &fmt_pair(u, t), th.fg(th.p.text), (x + w - vx).min(9));
+        value(buf, th, vx, y, &fmt_pair(u, t), th.fg(th.p.text), th.fg(th.p.muted), (x + w - vx).min(9));
     }
 }
 

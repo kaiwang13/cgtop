@@ -48,6 +48,11 @@ fn app_with(n: usize, mode: ColorMode, view: ViewMode, frames: usize) -> App {
     app
 }
 
+/// Text with runs of spaces collapsed (keycaps pad the footer's key hints).
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn render(app: &mut App, w: u16, h: u16) -> String {
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
@@ -138,7 +143,7 @@ fn details_show_the_card_with_processes_below() {
                 let busy_first =
                     matches!(sort, ProcSort::Cpu | ProcSort::Mem | ProcSort::Gpu | ProcSort::Vram | ProcSort::GpuId);
                 assert!(!busy_first || text.contains("train.py"), "{w}x{h} {sort:?}\n{text}");
-                assert!(text.contains("esc back") && text.contains(" processes"), "footer: {w}x{h}\n{text}");
+                assert!(squash(&text).contains("esc back") && text.contains(" processes"), "footer: {w}x{h}\n{text}");
             }
         }
     }
@@ -165,7 +170,7 @@ fn details_show_the_card_with_processes_below() {
     key(&mut a, KeyCode::Esc);
     assert!(a.detail.is_none() && a.sel == 1);
     assert_eq!(a.procs_ctl.last(), Some(&(1, false)), "leaving ends the lease");
-    assert!(render(&mut a, 160, 50).contains("enter details"));
+    assert!(squash(&render(&mut a, 160, 50)).contains("enter details"));
 }
 
 #[test]

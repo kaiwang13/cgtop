@@ -89,8 +89,8 @@ pub struct Look {
     /// history sparklines blend this far (0‥1) towards the track colour, so the
     /// current gauges stand out
     pub fade: f64,
-    /// card titles on tabs, inset section rules, a quiet selection frame (else
-    /// the 1.0 frames)
+    /// card titles on tabs, inset section rules, a quiet selection frame,
+    /// keycap key hints, gutters between cards, scrollbars (else the 1.0 forms)
     pub tabs: bool,
     pub history: History,
 }
@@ -723,6 +723,24 @@ impl Theme {
             (false, _) if strong => self.bold(m.at(frac)),
             (false, _) => self.fg(m.at(frac)),
         }
+    }
+
+    /// Units next to numbers ("%", "G", "/79.6G") are muted with solid gauges.
+    pub fn dims_units(&self) -> bool {
+        self.heat.solid
+    }
+
+    /// Style of the unit after a gauge number: muted, or the alert colour.
+    pub fn unit(&self, frac: f64, m: &Meter) -> Style {
+        match m.alert(frac) {
+            Some(c) if m.solid => self.fg(c),
+            _ => self.fg(self.p.muted),
+        }
+    }
+
+    /// A time span for labels ("1m"); rounded in the modern looks.
+    pub fn span(&self, secs: u64) -> String {
+        crate::util::fmt_dur(if self.tabs { crate::util::round_span(secs) } else { secs })
     }
 
     /// The selected row of a list.

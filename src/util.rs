@@ -115,6 +115,11 @@ pub fn fmt_dur(secs: u64) -> String {
     }
 }
 
+/// A time span rounded for labels: to 5 s below 45 s, else to the minute.
+pub fn round_span(secs: u64) -> u64 {
+    if secs < 45 { ((secs + 2) / 5 * 5).max(5) } else { (secs + 30) / 60 * 60 }
+}
+
 pub const MIB: f64 = 1024.0 * 1024.0;
 pub const GIB: f64 = MIB * 1024.0;
 pub const TIB: f64 = GIB * 1024.0;
