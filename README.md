@@ -62,11 +62,13 @@ and the processes using the server are listed right below:
 
 ## Install
 
+Download the package or tarball from the [latest release](https://github.com/kaiwang13/cgtop/releases/latest).
+
 | | |
 |---|---|
-| Debian / Ubuntu | `sudo apt install ./cgtop_1.1.0_amd64.deb` |
-| any Linux (static binary) | `tar xzf cgtop-1.1.0-x86_64-unknown-linux-musl.tar.gz && cp cgtop-*/cgtop ~/.local/bin/` |
-| from source | `cargo install --path .` (Rust ≥ 1.85) |
+| Debian / Ubuntu | `sudo apt install ./cgtop_1.0.0_amd64.deb` |
+| any Linux (static binary) | `tar xzf cgtop-1.0.0-x86_64-unknown-linux-musl.tar.gz && cp cgtop-*/cgtop ~/.local/bin/` |
+| from source | `cargo install --git https://github.com/kaiwang13/cgtop` (Rust ≥ 1.85) |
 
 Requirements: password-less SSH to each server (`ssh <host> true` must work without
 a prompt). On the servers you need only `sh`. Python and the NVIDIA driver are used
@@ -127,7 +129,7 @@ The default look uses colour only where it means something:
   detail, and long process lists a scrollbar.
 
 `--theme light` adapts it to light terminals, and `--theme classic` brings back the
-1.0 colours exactly. In `config.toml` you can pick a preset and override any colour,
+original rainbow gauges. In `config.toml` you can pick a preset and override any colour,
 the gauge style or the alert thresholds. All of these are optional:
 
 ```toml
@@ -277,5 +279,14 @@ same run).
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and packaging.
 
-> **License:** not yet chosen. Add a `LICENSE` file (and the `license` field in
-> `Cargo.toml`) before distributing.
+## License
+
+cgtop is licensed under either of
+
+* Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+* MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.  Unless you explicitly state otherwise, any contribution
+intentionally submitted for inclusion in cgtop by you, as defined in the
+Apache-2.0 license, shall be dual licensed as above, without any additional terms
+or conditions.

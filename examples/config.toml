@@ -27,7 +27,7 @@ idle_gpu_mem = 5.0        # … and below this VRAM use (% of total)
 
 # Look: a preset plus any overrides (colours as "#rrggbb").  Nothing else to change.
 [theme]
-preset = "dark"           # dark | light | classic (the 1.0 colours)
+preset = "dark"           # dark | light | classic (the original rainbow gauges)
 # gauges = "solid"        # solid: one colour per gauge | gradient: colour along the gauge
 # warn_at = 85            # solid gauges: MEM/SHM/VRAM turn amber from here (%) …
 # err_at = 95             # … and red from here

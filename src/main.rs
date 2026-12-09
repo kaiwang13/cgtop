@@ -72,7 +72,7 @@ struct Cli {
     /// Colour mode [default: auto]
     #[arg(long, value_parser = ["auto", "truecolor", "256", "16", "none"])]
     color: Option<String>,
-    /// Look: dark (default), light, or classic (the 1.0 colours); [theme] in the
+    /// Look: dark (default), light, or classic (the original rainbow gauges); [theme] in the
     /// config overrides any colour
     #[arg(long, value_parser = ["dark", "light", "classic"])]
     theme: Option<String>,

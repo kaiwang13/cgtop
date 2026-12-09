@@ -77,7 +77,7 @@ pub enum History {
     Solid,
     /// braille dots: two samples per cell, smooth slopes, fills fading to the baseline
     Dots,
-    /// block glyphs, one sample per cell, braille curves: the 1.0 look
+    /// block glyphs, one sample per cell, braille curves: the classic look
     Blocks,
 }
 
@@ -94,7 +94,7 @@ pub struct Look {
     /// current gauges stand out
     pub fade: f64,
     /// card titles on tabs, inset section rules, a quiet selection frame,
-    /// keycap key hints, gutters between cards, scrollbars (else the 1.0 forms)
+    /// keycap key hints, gutters between cards, scrollbars (else the classic forms)
     pub tabs: bool,
     pub history: History,
 }
@@ -190,7 +190,7 @@ impl Look {
         }
     }
 
-    /// The 1.0 look: Tokyo-Night colours, gauges coloured along their length.
+    /// The original look: Tokyo-Night colours, gauges coloured along their length.
     pub fn classic() -> Self {
         Look {
             p: Palette {
