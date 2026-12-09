@@ -8,7 +8,7 @@ use crate::data::config::Settings;
 use crate::data::model::{HostState, Status};
 use crate::data::protocol::GpuStat;
 use crate::data::view;
-use crate::ui::theme::{Meter, Rgb, Theme};
+use crate::ui::theme::{History, Meter, Rgb, Theme};
 use crate::util::{fmt_pct, truncate, truncate_middle, width, wrap};
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
@@ -187,7 +187,7 @@ fn gpu_cols(h: &HostState, w: i32, th: &Theme, s: &Settings, detail: bool) -> Gp
     } else {
         0
     };
-    GpuCols::new(w, vw, has_temp, power_w, s.interval, if th.dots { 2 } else { 1 })
+    GpuCols::new(w, vw, has_temp, power_w, s.interval, th.samples_per_cell())
 }
 
 /// Full card.  `detail` = top of the detail view (model/kernel, power caps, bigger charts).
@@ -498,8 +498,9 @@ fn history(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, ht
 fn gpu_chart(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, ht: i32, mem: bool) {
     let th = cx.th;
     let hists = if mem { &h.gpu_mem_hist } else { &h.gpu_hist };
-    let span = format!("last {}", th.span((w as f64 * 2.0 * cx.s.interval) as u64));
-    if th.dots && ht <= 4 && hists.len() > 1 {
+    let per = if th.history == History::Solid { 1.0 } else { 2.0 }; // pixel lines: a sample per column
+    let span = format!("last {}", th.span((w as f64 * per * cx.s.interval) as u64));
+    if th.history != History::Blocks && ht <= 4 && hists.len() > 1 {
         // too short for one readable curve per GPU: their average, as one area
         let n = hists.iter().map(|v| v.len()).min().unwrap_or(0);
         let avg: VecDeque<f32> =
@@ -541,7 +542,7 @@ fn area_panel(
     let lx = text(buf, x, y, label, th.label(), 3);
     let f = cur / 100.0;
     value(buf, th, lx + 1, y, &format!("{cur:.0}%"), th.value(f, grad), th.unit(f, grad), 5);
-    let per = if th.dots { 2.0 } else { 1.0 };
+    let per = th.samples_per_cell() as f64;
     let span = format!("last {}", th.span((w as f64 * per * cx.s.interval) as u64));
     text_right(buf, x + w, y, &span, th.fg(th.p.faint));
     graph(buf, th, x, y + 1, w, ht - 1, hist, grad);
@@ -627,7 +628,7 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     let s = if rem >= 2 * 3 + 2 * 7 { ((rem - 6) / 2 - 1).min(24) } else { 0 };
     let bars = rem - if s > 0 { 2 * (s + 1) } else { 0 };
     let (ub, vb) = if bars >= 4 { (bars / 2, bars - bars / 2) } else { (0, 0) };
-    let per = if th.dots { 2 } else { 1 };
+    let per = th.samples_per_cell() as i32;
     let kk = ((60.0 / ((s.max(1) * per) as f64 * cx.s.interval.max(0.01))).round() as usize).clamp(1, 6);
     let mut c = x + 3;
     bar(buf, th, c, y, ub, uf, &th.heat);

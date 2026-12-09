@@ -117,8 +117,9 @@ The default look uses colour only where it means something:
   **red from 95 %**, when jobs are about to run out.
 * Green marks idle GPUs and healthy servers; amber and red mark stale or offline
   servers and errors. Everything else is neutral grey.
-* History is drawn in fine braille dots (two samples per cell) and faded, so the
-  current values stand out.
+* History is drawn in solid shapes: sparklines that fade with age (the newest end
+  is the strongest), area charts with a crisp top edge, and one thin, continuous
+  curve per GPU over a faint 50 % guide.
 * Card titles sit on tabs; the selected server's tab is blue.
 * Numbers are bright and their units muted (`62`%, `69.1`/79.6G); the footer's
   key hints are keycaps (and buttons); cards get a gutter wherever it costs no
@@ -136,7 +137,7 @@ warn_at = 85                      # memory gauges turn amber from here (%) …
 err_at = 95                       # … and red from here
 bar = "█"                         # glyph of gauge cells (default "▆")
 tabs = true                       # tabs, keycaps, spaced cards, scrollbars (classic: false)
-history = "dots"                  # dots: braille curves | blocks: the classic sparklines
+history = "solid"                 # solid (default) | dots: braille | blocks: classic
 accent = "#ff9e64"                # any role: text muted faint border accent label ok warn err
                                   #   gpu vram track panel note ink sel_bg sel_fg
 load = ["#2ac3de"]                # CPU/GPU gauges, low → high (one colour = uniform)

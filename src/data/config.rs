@@ -48,7 +48,7 @@ pub struct ThemeConfig {
     pub bar: Option<String>,
     /// card titles on tabs, keycap hints, spaced cards, scrollbars (classic: false)
     pub tabs: Option<bool>,
-    /// "dots" (braille, finer) or "blocks" (the classic look)
+    /// "solid" (default), "dots" (braille) or "blocks" (the classic look)
     pub history: Option<String>,
     pub text: Option<String>,
     pub muted: Option<String>,
@@ -163,7 +163,7 @@ preset = "dark"           # dark | light | classic (the 1.0 colours)
 # err_at = 95             # … and red from here
 # bar = "━"               # glyph of gauge cells, e.g. "▆" or "█"
 # tabs = true             # card titles on tabs, keycap hints, spaced cards
-# history = "dots"        # dots: braille curves | blocks: the classic sparklines
+# history = "solid"       # solid: areas and thin curves | dots: braille | blocks: classic
 # accent = "#58a6ff"      # also: text muted faint border label ok warn err gpu vram track panel note tab ink sel_bg sel_fg
 # load = ["#346ec8", "#79b8ff"]       # CPU/GPU gauges, low → high (one colour = uniform)
 # capacity = ["#7a64cd", "#b496ff"]   # MEM/SHM/VRAM gauges

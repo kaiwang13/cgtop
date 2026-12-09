@@ -1,7 +1,7 @@
 //! Drawing primitives on a ratatui `Buffer`.  All coordinates are `i32` and every
 //! write is clipped to the buffer, so layout math can never underflow or panic.
 
-use crate::ui::theme::{Meter, ROW_LEVELS, Rgb, Theme};
+use crate::ui::theme::{History, Meter, ROW_LEVELS, Rgb, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 use std::collections::VecDeque;
@@ -164,7 +164,7 @@ pub fn spark(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &VecDeq
     let n = vals.len().min(w as usize);
     let pad = w - n as i32;
     for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
-        let (g, st) = history_level(th, *v as f64 / 100.0, m);
+        let (g, st) = history_level(th, *v as f64 / 100.0, m, 0.0);
         cell(buf, x + pad + i as i32, y, g, st);
     }
 }
@@ -182,8 +182,10 @@ pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals:
     if w <= 0 || h <= 0 {
         return;
     }
-    if th.dots {
-        return area_dots(buf, th, x, y, w, h, vals, m);
+    match th.history {
+        History::Dots => return area_dots(buf, th, x, y, w, h, vals, m),
+        History::Solid => return area_solid(buf, th, x, y, w, h, vals, m),
+        History::Blocks => {}
     }
     fill(buf, x, y + h - 1, w, 1, th.g.spark[1], th.fg(th.p.border));
     let n = vals.len().min(w as usize);
@@ -194,6 +196,27 @@ pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals:
         while eighths > 0 && r < h {
             let g = th.g.spark[eighths.min(8) as usize];
             cell(buf, x + pad + i as i32, y + h - 1 - r, g, th.fg(m.at((r as f64 + 0.5) / h as f64)));
+            eighths -= 8;
+            r += 1;
+        }
+    }
+}
+
+/// Area chart of eighth blocks, one sample per column: a crisp top edge in the
+/// full colour over a fill that fades towards the baseline.
+#[allow(clippy::too_many_arguments)]
+fn area_solid(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals: &VecDeque<f32>, m: &Meter) {
+    fill(buf, x, y + h - 1, w, 1, th.g.spark[1], th.fg(th.p.track));
+    let n = vals.len().min(w as usize);
+    let pad = w - n as i32;
+    for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
+        let mut eighths = ((*v as f64 / 100.0).clamp(0.0, 1.0) * h as f64 * 8.0).round() as i32;
+        let mut r = 0;
+        while eighths > 0 && r < h {
+            let level = (r as f64 + 0.5) / h as f64;
+            let surface = eighths <= 8 || r == h - 1;
+            let rgb = if surface { m.at(level) } else { th.toward_track(m.at(level), 0.6 * (1.0 - level)) };
+            cell(buf, x + pad + i as i32, y + h - 1 - r, th.g.spark[eighths.min(8) as usize], th.fg(rgb));
             eighths -= 8;
             r += 1;
         }
@@ -284,7 +307,7 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
     if w <= 0 {
         return;
     }
-    if th.dots {
+    if th.history == History::Dots {
         return spark_dots(buf, th, x, y, w, vals, m);
     }
     let n = vals.len().min(w as usize);
@@ -293,7 +316,8 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
         cell(buf, x + i, y, th.g.spark[1], th.fg(th.p.track));
     }
     for (i, v) in vals[vals.len() - n..].iter().enumerate() {
-        let (g, st) = history_level(th, *v as f64 / 100.0, m);
+        let age = if n > 1 { 1.0 - i as f64 / (n - 1) as f64 } else { 0.0 }; // 1 = oldest
+        let (g, st) = history_level(th, *v as f64 / 100.0, m, age);
         cell(buf, x + pad + i as i32, y, g, st);
     }
 }
@@ -327,14 +351,17 @@ fn spark_dots(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[f32]
 }
 
 /// `level` for a history sample: faded per the look, so history never
-/// outshines the current gauges.
-fn history_level(th: &Theme, frac: f64, m: &Meter) -> (&'static str, Style) {
+/// outshines the current gauges; with solid history, older samples (`age` 1)
+/// fade more than the newest (`age` 0), so the sparkline reads from "now".
+fn history_level(th: &Theme, frac: f64, m: &Meter, age: f64) -> (&'static str, Style) {
     let (g, st) = level(th, frac, m);
     if th.fade <= 0.0 || g == th.g.spark[1] && st == th.fg(th.p.border) {
         return (g, st);
     }
     let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
-    (g, th.fg(th.faded(m.at(f))))
+    let fade =
+        if th.history == History::Solid { (th.fade + 0.25 * (2.0 * age - 1.0)).clamp(0.0, 0.9) } else { th.fade };
+    (g, th.fg(th.toward_track(m.at(f), fade)))
 }
 
 /// nvtop-style line chart: one curve per series (newest sample at the right edge),
@@ -353,6 +380,9 @@ pub fn line_chart(
 ) {
     if w <= 0 || h <= 0 {
         return;
+    }
+    if th.history == History::Solid {
+        return curves(buf, th, x, y, w, h, series, vmax);
     }
     let (cw, ch) = (w as usize, h as usize);
     let norm = |v: f32| if v.is_finite() { (v / vmax).clamp(0.0, 1.0) } else { 0.0 };
@@ -385,7 +415,7 @@ pub fn line_chart(
             };
             match prev {
                 // smooth: half of the step in the previous dot column, half in this one
-                Some(p) if th.dots && i > 0 && p != py => {
+                Some(p) if th.history == History::Dots && i > 0 && p != py => {
                     let mid = (p + py) / 2;
                     dot(px - 1, p.min(mid), p.max(mid));
                     dot(px, mid.min(py), mid.max(py));
@@ -401,7 +431,7 @@ pub fn line_chart(
         cell(buf, x + cx as i32, y + h - 1, "\u{28C0}", th.fg(th.p.track));
     }
     let mut tmp = [0u8; 4];
-    if th.dots && ch >= 3 {
+    if th.history == History::Dots && ch >= 3 {
         let gy = dh - 1 - ((dh - 1) as f32 * 0.5).round() as usize;
         let guide = braille(BIT[gy % 4][0] | BIT[gy % 4][1]);
         for cx in 0..cw {
@@ -415,6 +445,50 @@ pub fn line_chart(
             let glyph = char::from_u32(0x2800 + b as u32).unwrap_or(' ');
             let (cx, cy) = ((c % cw) as i32, (c / cw) as i32);
             cell(buf, x + cx, y + cy, glyph.encode_utf8(&mut tmp), th.fg(series[owner[c]].1));
+        }
+    }
+}
+
+/// Line chart of thin box-drawing curves (`─╭╮╰╯│`), one sample per column and
+/// one level per row: clean, continuous lines in each series' colour, over a
+/// faint baseline and 50 % guide.  Where curves cross, the later series is on top.
+#[allow(clippy::too_many_arguments)]
+fn curves(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, series: &[(&VecDeque<f32>, Rgb)], vmax: f32) {
+    let (cw, ch) = (w as usize, h as usize);
+    let norm = |v: f32| if v.is_finite() { (v / vmax).clamp(0.0, 1.0) } else { 0.0 };
+    let row_y = |r: usize| y + (ch - 1 - r) as i32; // r counts rows from the bottom
+    let guide = th.fg(th.p.track);
+    for cx in 0..w {
+        cell(buf, x + cx, row_y(0), "─", guide);
+        if ch >= 4 {
+            cell(buf, x + cx, row_y(((ch - 1) as f32 * 0.5).round() as usize), "┄", guide);
+        }
+    }
+    for (vals, rgb) in series {
+        let st = th.fg(*rgb);
+        let n = vals.len().min(cw);
+        let mut prev: Option<usize> = None;
+        for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
+            let cx = x + (cw - n + i) as i32;
+            let r = (norm(*v) * (ch - 1) as f32).round() as usize;
+            match prev {
+                Some(p) if p < r => {
+                    cell(buf, cx, row_y(p), "╯", st);
+                    for rr in p + 1..r {
+                        cell(buf, cx, row_y(rr), "│", st);
+                    }
+                    cell(buf, cx, row_y(r), "╭", st);
+                }
+                Some(p) if p > r => {
+                    cell(buf, cx, row_y(p), "╮", st);
+                    for rr in r + 1..p {
+                        cell(buf, cx, row_y(rr), "│", st);
+                    }
+                    cell(buf, cx, row_y(r), "╰", st);
+                }
+                _ => cell(buf, cx, row_y(r), "─", st),
+            }
+            prev = Some(r);
         }
     }
 }
@@ -436,10 +510,28 @@ mod tests {
     }
 
     #[test]
-    fn braille_chart_draws_dots() {
+    fn curves_are_continuous_lines() {
         use crate::ui::theme::{ColorMode, Theme};
         use ratatui::layout::Rect;
         let th = Theme::new(ColorMode::True, false);
+        assert_eq!(th.history, History::Solid);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 5));
+        // 0 % for two samples, then 100 %: a flat line, a rise, a flat line
+        let step: VecDeque<f32> = vec![0.0, 0.0, 100.0, 100.0].into();
+        line_chart(&mut buf, &th, 0, 0, 4, 5, &[(&step, (255, 0, 0))], 100.0);
+        let col = |x: u16| (0..5).map(|y| buf[(x, y)].symbol().to_string()).collect::<Vec<_>>().join("");
+        assert_eq!(col(0), "  ┄ ─", "0 %: on the baseline, the 50 % guide above");
+        assert_eq!(col(2), "╭│││╯", "the rise: from the corner at 0 % up to the corner at 100 %");
+        assert_eq!(col(3), "─ ┄ ─");
+        assert_eq!(buf[(2, 0)].fg, Color::Rgb(255, 0, 0));
+        assert_eq!(buf[(0, 2)].fg, Color::Rgb(th.p.track.0, th.p.track.1, th.p.track.2), "faint 50 % guide");
+    }
+
+    #[test]
+    fn braille_chart_draws_dots() {
+        use crate::ui::theme::{ColorMode, Theme};
+        use ratatui::layout::Rect;
+        let th = Theme::with(ColorMode::True, false, crate::ui::theme::Look::classic());
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
         let flat_top: VecDeque<f32> = vec![100.0; 8].into();
         line_chart(&mut buf, &th, 0, 0, 4, 2, &[(&flat_top, (255, 0, 0))], 100.0);

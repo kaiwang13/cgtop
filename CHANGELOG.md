@@ -6,7 +6,7 @@
   `$CGTOP_HOSTS`, Debian package `cgtop`.
 - Per-GPU history: every GPU row shows a utilisation and a VRAM sparkline (≈ 1 min,
   time-bucketed so it never jitters); spare card space and the server details show
-  nvtop-style braille charts with one curve per GPU.
+  nvtop-style charts with one curve per GPU.
 - Server details (`Enter`, `--zoom N`): the server's card with history charts and,
   right below it, an htop-like process list: sorted (CPU, memory, GPU%, VRAM, PID),
   scrollable, with per-process GPU indices, SM utilisation and VRAM from NVML.
@@ -25,9 +25,10 @@
   alert thresholds or the gauge glyph.
 - Refined frames: card titles on tabs (the selected server's in the accent
   colour), inset section rules, a quiet selection frame.
-- History in braille (two samples per cell): dotted sparklines, area charts that
-  fade towards the baseline, smoother per-GPU curves with a 50 % guide.
-  `history = "blocks"` and `tabs = false` give the classic forms back.
+- History in solid shapes: block sparklines that fade with age, area charts with
+  a crisp top edge over a fill fading to the baseline, and one thin box-drawing
+  curve per GPU over a faint baseline and 50 % guide.  `history = "dots"` draws
+  braille instead; `history = "blocks"` and `tabs = false` give the classic forms.
 - Mouse: click to select a server or a process, double-click for a server's
   details, wheel to scroll;
   footer key hints are buttons.  Only clicks and the wheel are reported;

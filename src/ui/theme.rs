@@ -71,9 +71,13 @@ pub enum Gauges {
 /// How history (sparklines, area charts, curves) is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum History {
+    /// solid shapes: block sparklines fading with age, area charts with a crisp
+    /// top edge and a fill fading to the baseline, per-GPU curves as solid
+    /// half-block pixel lines (the default)
+    Solid,
     /// braille dots: two samples per cell, smooth slopes, fills fading to the baseline
     Dots,
-    /// block glyphs, one sample per cell: the 1.0 look
+    /// block glyphs, one sample per cell, braille curves: the 1.0 look
     Blocks,
 }
 
@@ -139,7 +143,7 @@ impl Look {
             bar: "▆".into(),
             fade: 0.4,
             tabs: true,
-            history: History::Dots,
+            history: History::Solid,
         }
     }
 
@@ -182,7 +186,7 @@ impl Look {
             bar: "▆".into(),
             fade: 0.4,
             tabs: true,
-            history: History::Dots,
+            history: History::Solid,
         }
     }
 
@@ -304,9 +308,10 @@ impl Look {
         }
         look.history = match t.history.as_deref() {
             None => look.history,
+            Some("solid") => History::Solid,
             Some("dots") => History::Dots,
             Some("blocks") => History::Blocks,
-            Some(other) => return Err(format!("history = {other:?}: expected \"dots\" or \"blocks\"")),
+            Some(other) => return Err(format!("history = {other:?}: expected \"solid\", \"dots\" or \"blocks\"")),
         };
         let solid = match t.gauges.as_deref() {
             None => matches!(look.gauges, Gauges::Solid { .. }),
@@ -623,8 +628,8 @@ pub struct Theme {
     pub fade: f64,
     /// see [`Look::tabs`]
     pub tabs: bool,
-    /// history in braille dots (never in ASCII mode)
-    pub dots: bool,
+    /// how history is drawn (always blocks in ASCII mode)
+    pub history: History,
     started: Instant,
 }
 
@@ -661,7 +666,7 @@ impl Theme {
             gauges: look.gauges,
             fade: look.fade.clamp(0.0, 1.0),
             tabs: look.tabs,
-            dots: look.history == History::Dots && !ascii,
+            history: if ascii { History::Blocks } else { look.history },
             p: look.p,
             started: Instant::now(),
         }
@@ -736,6 +741,11 @@ impl Theme {
             Some(c) if m.solid => self.fg(c),
             _ => self.fg(self.p.muted),
         }
+    }
+
+    /// History samples per cell of sparklines and area charts: 2 in braille.
+    pub fn samples_per_cell(&self) -> usize {
+        if self.history == History::Dots { 2 } else { 1 }
     }
 
     /// A time span for labels ("1m"); rounded in the modern looks.
@@ -887,8 +897,9 @@ mod tests {
         assert_eq!(classic.faded(classic.p.accent), classic.p.accent);
         // ASCII keeps ASCII gauges and block history whatever the look says
         let ascii = Theme::with(ColorMode::True, true, Look::dark());
-        assert_eq!((ascii.bar.as_str(), ascii.dots), ("#", false));
-        assert!(th.dots && th.tabs && !classic.dots && !classic.tabs);
+        assert_eq!((ascii.bar.as_str(), ascii.history), ("#", History::Blocks));
+        assert_eq!((th.history, classic.history), (History::Solid, History::Blocks));
+        assert!(th.tabs && !classic.tabs);
     }
 
     #[test]
