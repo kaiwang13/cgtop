@@ -125,11 +125,21 @@ pub fn spark(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &VecDeq
     }
 }
 
+/// Braille dot bits of one cell, per dot column (left, right), bottom row first.
+const DOTS: [[u8; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
+
+fn braille(bits: u8) -> char {
+    char::from_u32(0x2800 + bits as u32).unwrap_or(' ')
+}
+
 /// Multi-row area graph with a vertical colour ramp.
 #[allow(clippy::too_many_arguments)]
 pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals: &VecDeque<f32>, m: &Meter) {
     if w <= 0 || h <= 0 {
         return;
+    }
+    if th.dots {
+        return area_dots(buf, th, x, y, w, h, vals, m);
     }
     fill(buf, x, y + h - 1, w, 1, th.g.spark[1], th.fg(th.p.border));
     let n = vals.len().min(w as usize);
@@ -142,6 +152,46 @@ pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals:
             cell(buf, x + pad + i as i32, y + h - 1 - r, g, th.fg(m.at((r as f64 + 0.5) / h as f64)));
             eighths -= 8;
             r += 1;
+        }
+    }
+}
+
+/// Area chart in braille dots (two samples per cell, four dot rows per cell),
+/// coloured by height and fading towards the baseline; newest at the right.
+#[allow(clippy::too_many_arguments)]
+fn area_dots(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals: &VecDeque<f32>, m: &Meter) {
+    let (cw, ch) = (w as usize, h as usize);
+    let (dw, dh) = (cw * 2, ch * 4);
+    let n = vals.len().min(dw);
+    let skip = dw - n;
+    // filled dot rows of each dot column, counted from the bottom
+    let fill: Vec<usize> = (0..dw)
+        .map(|d| match d.checked_sub(skip).map(|i| vals[vals.len() - n + i]) {
+            Some(v) if v.is_finite() => ((v / 100.0).clamp(0.0, 1.0) * dh as f32).round() as usize,
+            _ => 0,
+        })
+        .collect();
+    let mut tmp = [0u8; 4];
+    for cy in 0..ch {
+        let below = (ch - 1 - cy) * 4; // dot rows under this cell row
+        let level = (below as f64 + 2.0) / dh as f64; // height of the row's middle, 0‥1
+        let rgb = th.toward_track(m.at(level), 0.6 * (1.0 - level));
+        for cx in 0..cw {
+            let mut bits = 0u8;
+            for (half, column) in DOTS.iter().enumerate() {
+                let f = fill[2 * cx + half];
+                for (r, dot) in column.iter().enumerate() {
+                    if f > below + r {
+                        bits |= dot;
+                    }
+                }
+            }
+            let (bits, st) = match bits {
+                0 if cy == ch - 1 => (DOTS[0][0] | DOTS[1][0], th.fg(th.p.track)), // baseline
+                0 => continue,
+                b => (b, th.fg(rgb)),
+            };
+            cell(buf, x + cx as i32, y + cy as i32, braille(bits).encode_utf8(&mut tmp), st);
         }
     }
 }
@@ -190,6 +240,9 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
     if w <= 0 {
         return;
     }
+    if th.dots {
+        return spark_dots(buf, th, x, y, w, vals, m);
+    }
     let n = vals.len().min(w as usize);
     let pad = w - n as i32;
     for i in 0..pad {
@@ -198,6 +251,34 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
     for (i, v) in vals[vals.len() - n..].iter().enumerate() {
         let (g, st) = history_level(th, *v as f64 / 100.0, m);
         cell(buf, x + pad + i as i32, y, g, st);
+    }
+}
+
+/// Sparkline in braille: two samples per cell (pass `2 * w` values), filled
+/// from the bottom in four steps; finer and lighter than blocks.
+fn spark_dots(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[f32], m: &Meter) {
+    let dw = 2 * w as usize;
+    let n = vals.len().min(dw);
+    let skip = dw - n;
+    let tail = &vals[vals.len() - n..];
+    let mut tmp = [0u8; 4];
+    for c in 0..w as usize {
+        let (mut bits, mut peak) = (0u8, None::<f32>);
+        for (half, column) in DOTS.iter().enumerate() {
+            let Some(&v) = (2 * c + half).checked_sub(skip).and_then(|i| tail.get(i)) else { continue };
+            let lvl = if v.is_finite() { (v / 25.0).round().clamp(0.0, 4.0) as usize } else { 0 };
+            for dot in &column[..lvl] {
+                bits |= dot;
+            }
+            peak = Some(peak.map_or(v, |p| p.max(v)));
+        }
+        let st = match peak {
+            None => th.fg(th.p.track), // no history yet
+            Some(_) if bits == 0 => th.fg(th.p.border),
+            Some(p) => th.fg(th.faded(m.at(p as f64 / 100.0))),
+        };
+        let bits = if bits == 0 { DOTS[0][0] | DOTS[1][0] } else { bits }; // baseline
+        cell(buf, x + c as i32, y, braille(bits).encode_utf8(&mut tmp), st);
     }
 }
 
@@ -251,20 +332,40 @@ pub fn line_chart(
         for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
             let py = dh - 1 - (norm(*v) * (dh - 1) as f32).round() as usize;
             let px = dw - n + i;
-            let (lo, hi) = prev.map_or((py, py), |p| (p.min(py), p.max(py)));
-            for yy in lo..=hi {
-                let c = (yy / 4) * cw + px / 2;
-                bits[c] |= BIT[yy % 4][px % 2];
-                owner[c] = si;
+            let mut dot = |xx: usize, lo: usize, hi: usize| {
+                for yy in lo..=hi {
+                    let c = (yy / 4) * cw + xx / 2;
+                    bits[c] |= BIT[yy % 4][xx % 2];
+                    owner[c] = si;
+                }
+            };
+            match prev {
+                // smooth: half of the step in the previous dot column, half in this one
+                Some(p) if th.dots && i > 0 && p != py => {
+                    let mid = (p + py) / 2;
+                    dot(px - 1, p.min(mid), p.max(mid));
+                    dot(px, mid.min(py), mid.max(py));
+                }
+                Some(p) => dot(px, p.min(py), p.max(py)),
+                None => dot(px, py, py),
             }
             prev = Some(py);
         }
     }
-    // faint axis along the bottom, then the curves
+    // faint axis along the bottom (and a dotted 50 % guide), then the curves
     for cx in 0..cw {
         cell(buf, x + cx as i32, y + h - 1, "\u{28C0}", th.fg(th.p.track));
     }
     let mut tmp = [0u8; 4];
+    if th.dots && ch >= 3 {
+        let gy = dh - 1 - ((dh - 1) as f32 * 0.5).round() as usize;
+        let guide = braille(BIT[gy % 4][0] | BIT[gy % 4][1]);
+        for cx in 0..cw {
+            if bits[(gy / 4) * cw + cx] == 0 {
+                cell(buf, x + cx as i32, y + (gy / 4) as i32, guide.encode_utf8(&mut tmp), th.fg(th.p.track));
+            }
+        }
+    }
     for (c, &b) in bits.iter().enumerate() {
         if b != 0 {
             let glyph = char::from_u32(0x2800 + b as u32).unwrap_or(' ');

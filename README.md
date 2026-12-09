@@ -13,6 +13,7 @@ right now?"* and *"who is using it?"* at a glance, whether you have 5 servers or
 * **Enter** opens a server's details: its card with history charts and, right
   below it, an htop-like **process list** of who uses CPU, RAM and which GPUs
   (with per-process GPU% and VRAM), sorted from highest usage down and scrollable.
+* Keyboard or mouse: click to select, double-click for details, scroll with the wheel.
 * It is agentless and a single static binary: nothing is installed on the servers.
 
 ## Every server on one screen
@@ -112,7 +113,9 @@ The default look uses colour only where it means something:
   **red from 95 %**, when jobs are about to run out.
 * Green marks idle GPUs and healthy servers; amber and red mark stale or offline
   servers and errors. Everything else is neutral grey.
-* History sparklines are faded, so the current values stand out.
+* History is drawn in fine braille dots (two samples per cell) and faded, so the
+  current values stand out.
+* Card titles sit on tabs; the selected server's tab is blue.
 
 `--theme light` adapts it to light terminals, and `--theme classic` brings back the
 1.0 colours exactly. In `config.toml` you can pick a preset and override any colour,
@@ -125,6 +128,8 @@ gauges = "solid"                  # solid: one colour per gauge | gradient: colo
 warn_at = 85                      # memory gauges turn amber from here (%) …
 err_at = 95                       # … and red from here
 bar = "█"                         # glyph of gauge cells (default "▆")
+tabs = true                       # card titles on tabs (classic: false)
+history = "dots"                  # dots: braille curves | blocks: the classic sparklines
 accent = "#ff9e64"                # any role: text muted faint border accent label ok warn err
                                   #   gpu vram track panel note ink sel_bg sel_fg
 load = ["#2ac3de"]                # CPU/GPU gauges, low → high (one colour = uniform)
@@ -144,7 +149,7 @@ collection or interpretation.
 | `MEM` | Used = total − *available* (page cache doesn't count). Swap is shown when in use. |
 | `SHM` | `/dev/shm` (tmpfs) used / size. This memory is held until the files are deleted. |
 | GPU row | index · utilisation bar, % and **history** · VRAM bar, used/total and **history** · temperature · power |
-| `util 1m` / `vram 1m` | how much time the history sparklines cover (each cell averages a few samples) |
+| `util 1m` / `vram 1m` | how much time the history covers (two samples per cell, each the mean of a few) |
 | GPU charts | one curve per GPU, colours match the `0 1 2 …` legend |
 | colours | blue = load (CPU, GPU; brighter = busier) · violet = memory (MEM, SHM, VRAM), amber from 85 %, red from 95 % · history is faded |
 | green GPU index | Idle GPU (util < 10 % and VRAM < 5 %, configurable). Counted per server and in the header. |
@@ -164,6 +169,11 @@ collection or interpretation.
 | `Ctrl-Z` | suspend |
 | `Ctrl-L` | redraw |
 | `?` | help and legend |
+
+**Mouse:** click a server to select it and double-click it for its details. In
+the details, click a column header to sort and a process to select it. The wheel
+scrolls, and the key hints in the footer are buttons. Most terminals still select
+text with Shift held; `--no-mouse` (or `mouse = false`) turns the mouse off.
 
 ## How it works
 

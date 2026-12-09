@@ -10,7 +10,7 @@ pub mod rows;
 pub mod theme;
 pub mod tiles;
 
-use crate::app::{App, Nav};
+use crate::app::{App, Hits, Nav};
 use card::Ctx;
 use layout::Level;
 use ratatui::buffer::Buffer;
@@ -41,6 +41,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
             app.theme.bold(app.theme.p.warn),
             w,
         );
+        app.hits = Hits::default();
         return;
     }
     let bh = h - 2;
@@ -82,72 +83,79 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     }
 
     // ── draw (read-only from here) ─────────────────────────────────────────
-    let app: &App = app;
-    let cx = Ctx { th: &app.theme, s: &app.settings, now };
-    chrome::header(buf, app, now, w);
-    let mut body = Buffer::empty(Rect::new(area.x, area.y + 1, area.width, bh as u16));
-    let mut failed = false;
-    if order.is_empty() {
-        draw::text(&mut body, 2, 2, "no hosts", app.theme.fg(app.theme.p.muted), w);
-    } else if app.detail.is_some() {
-        failed |= guarded(|| detail::render(&mut body, &cx, app, w, bh));
-        let host = format!("host {}/{}", sel_pos + 1, order.len());
-        note = match detail_note.filter(|n| !n.is_empty()) {
-            Some(n) => format!("{n} {} {host}", app.theme.g.dot),
-            None => host,
-        };
-    } else if let Some(p) = &plan {
-        let names: Vec<_> = order.iter().map(|&i| &app.hosts[i]).collect();
-        let maxg = names.iter().map(|h| h.ngpu()).max().unwrap_or(0);
-        let col_w = p.headers.first().map(|c| c.w).unwrap_or(w);
-        let fmt = rows::fmt_for(col_w, maxg, rows::name_width(&names));
-        let off = app.offset;
-        for hd in &p.headers {
-            rows::header(&mut body, &cx, &fmt, hd.x, 1, hd.w);
-            if hd.x > 0 {
-                for yy in 1..1 + bh {
-                    draw::cell(&mut body, hd.x - 2, yy, app.theme.g.vsep, app.theme.fg(app.theme.p.border));
+    let hits = {
+        let app: &App = app;
+        let mut hits = Hits::default();
+        let cx = Ctx { th: &app.theme, s: &app.settings, now };
+        chrome::header(buf, app, now, w);
+        let mut body = Buffer::empty(Rect::new(area.x, area.y + 1, area.width, bh as u16));
+        let mut failed = false;
+        if order.is_empty() {
+            draw::text(&mut body, 2, 2, "no hosts", app.theme.fg(app.theme.p.muted), w);
+        } else if app.detail.is_some() {
+            failed |= guarded(|| hits.table = detail::render(&mut body, &cx, app, w, bh));
+            let host = format!("host {}/{}", sel_pos + 1, order.len());
+            note = match detail_note.filter(|n| !n.is_empty()) {
+                Some(n) => format!("{n} {} {host}", app.theme.g.dot),
+                None => host,
+            };
+        } else if let Some(p) = &plan {
+            let names: Vec<_> = order.iter().map(|&i| &app.hosts[i]).collect();
+            let maxg = names.iter().map(|h| h.ngpu()).max().unwrap_or(0);
+            let col_w = p.headers.first().map(|c| c.w).unwrap_or(w);
+            let fmt = rows::fmt_for(col_w, maxg, rows::name_width(&names));
+            let off = app.offset;
+            for hd in &p.headers {
+                rows::header(&mut body, &cx, &fmt, hd.x, 1, hd.w);
+                if hd.x > 0 {
+                    for yy in 1..1 + bh {
+                        draw::cell(&mut body, hd.x - 2, yy, app.theme.g.vsep, app.theme.fg(app.theme.p.border));
+                    }
+                }
+            }
+            for q in &p.places {
+                let host = &app.hosts[order[q.pos]];
+                let y = 1 + q.y - off;
+                // body rows are 1..=bh; rows must not slide under their column header
+                let off_screen = y > bh || y + q.h <= 1;
+                let under_header = p.level == Level::Rows && y < 2;
+                if off_screen || under_header {
+                    continue;
+                }
+                let top = y.max(1);
+                hits.hosts.push((q.x, top, q.w, (y + q.h).min(bh + 1) - top, order[q.pos]));
+                let sel = q.pos == sel_pos && order.len() > 1;
+                let ok = !guarded(|| match p.level {
+                    Level::Cards => card::card(&mut body, &cx, host, q.x, y, q.w, q.h, sel, p.gpu_cols, false),
+                    Level::Compact => card::compact(&mut body, &cx, host, q.x, y, q.w, q.h, sel),
+                    Level::Rows => rows::row(&mut body, &cx, host, &fmt, q.x, y, q.w, sel),
+                    Level::Tiles => tiles::tile(&mut body, &cx, host, q.x, y, q.w, sel),
+                    Level::Micro => tiles::micro(&mut body, &cx, host, q.x, y, q.w, sel),
+                });
+                if !ok {
+                    failed = true;
+                    draw::text(
+                        &mut body,
+                        q.x + 1,
+                        y.max(1),
+                        "render error (see --log)",
+                        app.theme.fg(app.theme.p.err),
+                        q.w - 2,
+                    );
                 }
             }
         }
-        for q in &p.places {
-            let host = &app.hosts[order[q.pos]];
-            let y = 1 + q.y - off;
-            // body rows are 1..=bh; rows must not slide under their column header
-            let off_screen = y > bh || y + q.h <= 1;
-            let under_header = p.level == Level::Rows && y < 2;
-            if off_screen || under_header {
-                continue;
-            }
-            let sel = q.pos == sel_pos && order.len() > 1;
-            let ok = !guarded(|| match p.level {
-                Level::Cards => card::card(&mut body, &cx, host, q.x, y, q.w, q.h, sel, p.gpu_cols, false),
-                Level::Compact => card::compact(&mut body, &cx, host, q.x, y, q.w, q.h, sel),
-                Level::Rows => rows::row(&mut body, &cx, host, &fmt, q.x, y, q.w, sel),
-                Level::Tiles => tiles::tile(&mut body, &cx, host, q.x, y, q.w, sel),
-                Level::Micro => tiles::micro(&mut body, &cx, host, q.x, y, q.w, sel),
-            });
-            if !ok {
-                failed = true;
-                draw::text(
-                    &mut body,
-                    q.x + 1,
-                    y.max(1),
-                    "render error (see --log)",
-                    app.theme.fg(app.theme.p.err),
-                    q.w - 2,
-                );
-            }
+        buf.merge(&body);
+        if failed {
+            note = "internal render error: details in --log".into();
         }
-    }
-    buf.merge(&body);
-    if failed {
-        note = "internal render error: details in --log".into();
-    }
-    chrome::footer(buf, app, now, w, h - 1, &note);
-    if app.help {
-        chrome::help(buf, app, w, h);
-    }
+        chrome::footer(buf, app, now, w, h - 1, &note, &mut hits.keys);
+        if app.help {
+            chrome::help(buf, app, w, h);
+        }
+        hits
+    };
+    app.hits = hits;
 }
 
 /// Run one host's drawing; a bug in it must not take the whole monitor down.

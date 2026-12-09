@@ -48,26 +48,56 @@ pub fn right_text(h: &HostState, st: Status, detail: bool, th: &Theme) -> String
 
 /// `╭─ ● name addr ─────────── right ─╮` (drawn over the top border).
 #[allow(clippy::too_many_arguments)]
-pub fn title(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32, w: i32, right: &str) {
+pub fn title(
+    buf: &mut Buffer,
+    cx: &Ctx,
+    h: &HostState,
+    st: Status,
+    x: i32,
+    y: i32,
+    w: i32,
+    right: &str,
+    selected: bool,
+) {
     let th = cx.th;
     let scol = th.status_rgb(st);
     let mut rtxt = if right.is_empty() { String::new() } else { format!(" {right} ") };
     let mut rstart = x + w - 2 - width(&rtxt) as i32;
-    let mut tx = text(buf, x + 2, y, " ", Style::new(), 1);
-    tx = text(buf, tx, y, th.status_icon(st), th.bold(scol), 2);
-    tx = text(buf, tx, y, " ", Style::new(), 1);
+    // tabs: the title sits on a filled tab with half-block ends (needs a background
+    // colour); the selected card's tab is in the accent colour
+    let tab = (th.tabs && th.panel().is_some()).then_some(if selected { th.p.accent } else { th.p.tab });
+    let on = |st: Style| match tab {
+        Some(bg) => st.bg(th.c(bg)),
+        None => st,
+    };
+    let lead = selected && tab.is_some();
+    let ink = |st: Style| if lead { th.bold(th.p.ink) } else { st };
+    let mut tx = x + 2;
+    if let Some(bg) = tab {
+        tx = text(buf, tx, y, "▐", th.fg(bg), 1);
+    }
+    tx = text(buf, tx, y, " ", on(Style::new()), 1);
+    tx = text(buf, tx, y, th.status_icon(st), on(ink(th.bold(scol))), 2);
+    tx = text(buf, tx, y, " ", on(Style::new()), 1);
     if rstart - tx < 12 {
         rtxt.clear();
         rstart = x + w - 2;
     }
+    let close = if tab.is_some() { 2 } else { 1 }; // trailing space (+ tab end)
     let (primary, secondary) = h.titles();
-    let room = |tx: i32| (rstart - tx - 1).max(0);
-    tx = text(buf, tx, y, &truncate_middle(&primary, room(tx) as usize, th.g.ellipsis), th.bold(th.p.text), room(tx));
-    if !secondary.is_empty() && rstart - tx - 2 >= (width(&secondary) as i32).min(9) {
-        tx = text(buf, tx, y, " ", Style::new(), 1);
-        tx = text(buf, tx, y, &truncate(&secondary, room(tx) as usize, th.g.ellipsis), th.fg(th.p.muted), room(tx));
+    let room = |tx: i32| (rstart - tx - close).max(0);
+    let name = truncate_middle(&primary, room(tx) as usize, th.g.ellipsis);
+    tx = text(buf, tx, y, &name, on(ink(th.bold(th.p.text))), room(tx));
+    if !secondary.is_empty() && rstart - tx - 1 - close >= (width(&secondary) as i32).min(9) {
+        tx = text(buf, tx, y, " ", on(Style::new()), 1);
+        let addr = truncate(&secondary, room(tx) as usize, th.g.ellipsis);
+        let addr_st = if lead { th.fg(th.p.ink) } else { th.fg(th.p.muted) };
+        tx = text(buf, tx, y, &addr, on(addr_st), room(tx));
     }
-    text(buf, tx, y, " ", Style::new(), 1);
+    tx = text(buf, tx, y, " ", on(Style::new()), 1);
+    if let Some(bg) = tab {
+        text(buf, tx, y, "▌", th.fg(bg), 1);
+    }
     if !rtxt.is_empty() {
         let st_style = if st == Status::Up { th.fg(th.p.muted) } else { th.fg(scol) };
         text(buf, rstart, y, &rtxt, st_style, w);
@@ -75,7 +105,11 @@ pub fn title(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i
 }
 
 fn border_style(th: &Theme, selected: bool) -> Style {
-    if selected { th.bold(th.p.accent) } else { th.fg(th.p.border) }
+    match (selected, th.tabs) {
+        (true, true) => th.fg(th.p.accent),
+        (true, false) => th.bold(th.p.accent),
+        (false, _) => th.fg(th.p.border),
+    }
 }
 
 /// Column layout shared by every GPU row of a card, so the columns line up:
@@ -92,12 +126,14 @@ pub struct GpuCols {
     pub temp: bool,
     /// power column width (0 = none)
     pub pw: i32,
-    /// samples averaged per history cell (≈ one minute across the sparkline)
+    /// samples averaged per history value (≈ one minute across the sparkline)
     pub k: usize,
+    /// history values per cell: 2 in braille, 1 with blocks
+    pub per: usize,
 }
 
 impl GpuCols {
-    pub fn new(w: i32, vw: i32, has_temp: bool, power_w: i32, interval: f64) -> Self {
+    pub fn new(w: i32, vw: i32, has_temp: bool, power_w: i32, interval: f64, per: usize) -> Self {
         let mut flex = w - (3 + 5 + 2 + 1 + vw); // idx, " 87%", gap, " used/total"
         let hist_min = 2 * (4 + 1 + 8); // two groups of bar ≥4 + space + history ≥8
         let reserve = if flex >= hist_min { hist_min } else { 8 };
@@ -121,9 +157,10 @@ impl GpuCols {
             ub = flex / 2;
             vb = flex - ub;
         }
-        let cells = us.max(vs).max(1) as f64;
+        let per = per.max(1);
+        let cells = us.max(vs).max(1) as f64 * per as f64;
         let k = ((60.0 / (cells * interval.max(0.01))).round() as usize).clamp(1, 6);
-        GpuCols { ub, us, vb, vw, vs, temp, pw, k }
+        GpuCols { ub, us, vb, vw, vs, temp, pw, k, per }
     }
 
     /// x offsets (relative to the row) where the two history columns start.
@@ -135,11 +172,11 @@ impl GpuCols {
 
     /// Time covered by the history columns.
     pub fn window(&self, interval: f64) -> u64 {
-        (self.us.max(self.vs) as f64 * self.k as f64 * interval).round() as u64
+        (self.us.max(self.vs) as f64 * (self.per * self.k) as f64 * interval).round() as u64
     }
 }
 
-fn gpu_cols(h: &HostState, w: i32, s: &Settings, detail: bool) -> GpuCols {
+fn gpu_cols(h: &HostState, w: i32, th: &Theme, s: &Settings, detail: bool) -> GpuCols {
     let gpus = &h.frame.gpus;
     let vw = gpus.iter().map(|g| width(&view::vram_text(g)) as i32).max().unwrap_or(9).max(9);
     let has_temp = gpus.iter().any(|g| g.temp.is_some());
@@ -150,7 +187,7 @@ fn gpu_cols(h: &HostState, w: i32, s: &Settings, detail: bool) -> GpuCols {
     } else {
         0
     };
-    GpuCols::new(w, vw, has_temp, power_w, s.interval)
+    GpuCols::new(w, vw, has_temp, power_w, s.interval, if th.dots { 2 } else { 1 })
 }
 
 /// Full card.  `detail` = top of the detail view (model/kernel, power caps, bigger charts).
@@ -171,7 +208,7 @@ pub fn card(
     let st = h.status(cx.now, cx.s.stale_after());
     let bst = border_style(th, selected);
     frame(buf, th, x, y, w, ht, bst);
-    title(buf, cx, h, st, x, y, w, &right_text(h, st, detail, th));
+    title(buf, cx, h, st, x, y, w, &right_text(h, st, detail, th), selected);
     let (ix, iw, top, bottom) = (x + 2, w - 4, y + 1, y + ht - 1);
     if iw < 12 || bottom <= top {
         return;
@@ -236,7 +273,7 @@ pub fn card(
 
     if h.ngpu() > 0 || f.gpu_error.is_some() {
         let gw = (iw - 3 * (gc as i32 - 1)) / gc as i32;
-        let cols = gpu_cols(h, gw, cx.s, detail);
+        let cols = gpu_cols(h, gw, th, cx.s, detail);
         separator(buf, cx, h, x, yy, w, bst, &cols, gc, gw);
         yy += 1;
         if f.gpus.is_empty() {
@@ -282,9 +319,14 @@ fn separator(
     gw: i32,
 ) {
     let th = cx.th;
-    cell(buf, x, y, th.g.boxc[6], bst);
-    fill(buf, x + 1, y, w - 2, 1, th.g.boxc[4], th.fg(th.p.border));
-    cell(buf, x + w - 1, y, th.g.boxc[7], bst);
+    if th.tabs {
+        // an inset rule: the card's sides stay unbroken
+        fill(buf, x + 2, y, w - 4, 1, th.g.boxc[4], th.fg(th.p.track));
+    } else {
+        cell(buf, x, y, th.g.boxc[6], bst);
+        fill(buf, x + 1, y, w - 2, 1, th.g.boxc[4], th.fg(th.p.border));
+        cell(buf, x + w - 1, y, th.g.boxc[7], bst);
+    }
     let f = &h.frame;
     let idle = h.idle_gpus(cx.s);
     let (rt, rs) = match (&f.gpu_error, f.gpus.is_empty()) {
@@ -337,7 +379,7 @@ fn gpu_row(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, g: &GpuStat, x: 
     text(buf, px, y, &format!(" {}", fmt_pct(uf)), ust, 5);
     px += 5;
     if c.us > 0 {
-        let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.us as usize)).unwrap_or_default();
+        let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.us as usize * c.per)).unwrap_or_default();
         spark_vals(buf, th, px + 1, y, c.us, &vals, &th.heat);
         px += 1 + c.us;
     }
@@ -347,7 +389,8 @@ fn gpu_row(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, g: &GpuStat, x: 
     text(buf, px, y, &format!(" {:>width$}", view::vram_text(g), width = c.vw as usize), th.fg(th.p.text), 1 + c.vw);
     px += 1 + c.vw;
     if c.vs > 0 {
-        let vals = h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.vs as usize)).unwrap_or_default();
+        let vals =
+            h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.vs as usize * c.per)).unwrap_or_default();
         spark_vals(buf, th, px + 1, y, c.vs, &vals, &th.cool);
         px += 1 + c.vs;
     }
@@ -483,7 +526,8 @@ fn area_panel(
     let cur = hist.back().copied().unwrap_or(0.0) as f64;
     let lx = text(buf, x, y, label, th.label(), 3);
     text(buf, lx + 1, y, &format!("{cur:.0}%"), th.value(cur / 100.0, grad), 5);
-    let span = format!("last {}", fmt_dur((w as f64 * cx.s.interval) as u64));
+    let per = if th.dots { 2.0 } else { 1.0 };
+    let span = format!("last {}", fmt_dur((w as f64 * per * cx.s.interval) as u64));
     text_right(buf, x + w, y, &span, th.fg(th.p.faint));
     graph(buf, th, x, y + 1, w, ht - 1, hist, grad);
 }
@@ -495,7 +539,7 @@ pub fn compact(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32
     let st = h.status(cx.now, cx.s.stale_after());
     let bst = border_style(th, selected);
     frame(buf, th, x, y, w, ht, bst);
-    title(buf, cx, h, st, x, y, w, &right_text(h, st, false, th));
+    title(buf, cx, h, st, x, y, w, &right_text(h, st, false, th), selected);
     let (ix, iw, top, bottom) = (x + 2, w - 4, y + 1, y + ht - 1);
     if iw < 10 || bottom <= top {
         return;
@@ -567,7 +611,8 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     let s = if rem >= 2 * 3 + 2 * 7 { ((rem - 6) / 2 - 1).min(24) } else { 0 };
     let bars = rem - if s > 0 { 2 * (s + 1) } else { 0 };
     let (ub, vb) = if bars >= 4 { (bars / 2, bars - bars / 2) } else { (0, 0) };
-    let kk = ((60.0 / (s.max(1) as f64 * cx.s.interval.max(0.01))).round() as usize).clamp(1, 6);
+    let per = if th.dots { 2 } else { 1 };
+    let kk = ((60.0 / ((s.max(1) * per) as f64 * cx.s.interval.max(0.01))).round() as usize).clamp(1, 6);
     let mut c = x + 3;
     bar(buf, th, c, y, ub, uf, &th.heat);
     c += ub;
@@ -575,7 +620,7 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     text(buf, c, y, &format!(" {}", fmt_pct(uf)), ust, 5);
     c += 5;
     if s > 0 {
-        let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, kk, s as usize)).unwrap_or_default();
+        let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, kk, (s * per) as usize)).unwrap_or_default();
         spark_vals(buf, th, c + 1, y, s, &vals, &th.heat);
         c += 1 + s;
     }
@@ -585,7 +630,7 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     text(buf, c, y, &format!(" {used:>5}"), th.fg(th.p.text), 6);
     c += 6;
     if s > 0 {
-        let vals = h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, kk, s as usize)).unwrap_or_default();
+        let vals = h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, kk, (s * per) as usize)).unwrap_or_default();
         spark_vals(buf, th, c + 1, y, s, &vals, &th.cool);
     }
 }
@@ -598,7 +643,7 @@ mod tests {
     fn gpu_columns_fill_the_row_exactly() {
         for w in 20..260 {
             for (temp, pw) in [(true, 6), (false, 0), (true, 10)] {
-                let c = GpuCols::new(w, 10, temp, pw, 1.0);
+                let c = GpuCols::new(w, 10, temp, pw, 1.0, 1);
                 let used = 3
                     + c.ub
                     + 5
@@ -616,7 +661,13 @@ mod tests {
                 }
             }
         }
-        let c = GpuCols::new(91, 10, true, 6, 1.0);
+        let c = GpuCols::new(91, 10, true, 6, 1.0, 1);
         assert_eq!(c.window(1.0) / 10, 6, "≈ one minute of history: {c:?}");
+        // braille: two values per cell; about a minute, up to two on very wide rows
+        // (a value never holds less than one sample)
+        for w in [60, 91, 140, 200] {
+            let c = GpuCols::new(w, 10, true, 6, 1.0, 2);
+            assert!((40..=130).contains(&c.window(1.0)), "w={w}: {c:?} covers {}s", c.window(1.0));
+        }
     }
 }

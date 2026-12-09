@@ -41,6 +41,8 @@ pub struct Palette {
     pub panel: Rgb,
     /// footer notes and messages
     pub note: Rgb,
+    /// background of card title tabs
+    pub tab: Rgb,
     /// text on accent backgrounds
     pub ink: Rgb,
     /// selected list row: background and text
@@ -66,8 +68,18 @@ pub enum Gauges {
     Gradient,
 }
 
-/// A complete visual style: colours by role, how gauges use them, and the
-/// gauge glyph.  Presets are looks; `[theme]` in config.toml adjusts one.
+/// How history (sparklines, area charts, curves) is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History {
+    /// braille dots: two samples per cell, smooth slopes, fills fading to the baseline
+    Dots,
+    /// block glyphs, one sample per cell: the 1.0 look
+    Blocks,
+}
+
+/// A complete visual style: colours by role, how gauges use them, the gauge
+/// glyph, frames and history.  Presets are looks; `[theme]` in config.toml
+/// adjusts one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub p: Palette,
@@ -77,6 +89,10 @@ pub struct Look {
     /// history sparklines blend this far (0‥1) towards the track colour, so the
     /// current gauges stand out
     pub fade: f64,
+    /// card titles on tabs, inset section rules, a quiet selection frame (else
+    /// the 1.0 frames)
+    pub tabs: bool,
+    pub history: History,
 }
 
 impl Look {
@@ -102,6 +118,7 @@ impl Look {
                 track: (50, 56, 66),
                 panel: (26, 30, 37),
                 note: (139, 148, 160),
+                tab: (37, 43, 53),
                 ink: (14, 18, 24),
                 sel_bg: (36, 54, 82),
                 sel_fg: (232, 236, 242),
@@ -121,6 +138,8 @@ impl Look {
             gauges: Gauges::Solid { warn_at: 0.85, err_at: 0.95 },
             bar: "▆".into(),
             fade: 0.4,
+            tabs: true,
+            history: History::Dots,
         }
     }
 
@@ -142,6 +161,7 @@ impl Look {
                 track: (226, 230, 236),
                 panel: (241, 243, 246),
                 note: (88, 96, 105),
+                tab: (228, 232, 238),
                 ink: (255, 255, 255),
                 sel_bg: (218, 233, 252),
                 sel_fg: (31, 35, 40),
@@ -161,6 +181,8 @@ impl Look {
             gauges: Gauges::Solid { warn_at: 0.85, err_at: 0.95 },
             bar: "▆".into(),
             fade: 0.4,
+            tabs: true,
+            history: History::Dots,
         }
     }
 
@@ -182,6 +204,7 @@ impl Look {
                 track: (45, 50, 74),
                 panel: (30, 33, 50),
                 note: (224, 175, 104),
+                tab: (30, 33, 50),
                 ink: (22, 22, 30),
                 sel_bg: (122, 162, 247),
                 sel_fg: (22, 22, 30),
@@ -206,6 +229,8 @@ impl Look {
             gauges: Gauges::Gradient,
             bar: "▆".into(),
             fade: 0.0,
+            tabs: false,
+            history: History::Blocks,
         }
     }
 
@@ -239,6 +264,7 @@ impl Look {
             (&mut p.track, &t.track),
             (&mut p.panel, &t.panel),
             (&mut p.note, &t.note),
+            (&mut p.tab, &t.tab),
             (&mut p.ink, &t.ink),
             (&mut p.sel_bg, &t.sel_bg),
             (&mut p.sel_fg, &t.sel_fg),
@@ -273,6 +299,15 @@ impl Look {
             }
             look.bar = b.clone();
         }
+        if let Some(on) = t.tabs {
+            look.tabs = on;
+        }
+        look.history = match t.history.as_deref() {
+            None => look.history,
+            Some("dots") => History::Dots,
+            Some("blocks") => History::Blocks,
+            Some(other) => return Err(format!("history = {other:?}: expected \"dots\" or \"blocks\"")),
+        };
         let solid = match t.gauges.as_deref() {
             None => matches!(look.gauges, Gauges::Solid { .. }),
             Some("solid") => true,
@@ -579,6 +614,10 @@ pub struct Theme {
     pub blend: bool,
     /// see [`Look::fade`]
     pub fade: f64,
+    /// see [`Look::tabs`]
+    pub tabs: bool,
+    /// history in braille dots (never in ASCII mode)
+    pub dots: bool,
     started: Instant,
 }
 
@@ -614,6 +653,8 @@ impl Theme {
             bar_empty,
             gauges: look.gauges,
             fade: look.fade.clamp(0.0, 1.0),
+            tabs: look.tabs,
+            dots: look.history == History::Dots && !ascii,
             p: look.p,
             started: Instant::now(),
         }
@@ -643,10 +684,16 @@ impl Theme {
 
     /// Colour of a history sample: `rgb` faded towards the track colour.
     pub fn faded(&self, rgb: Rgb) -> Rgb {
-        if self.fade <= 0.0 {
+        self.toward_track(rgb, self.fade)
+    }
+
+    /// `rgb` blended `t` (0‥1) of the way to the track colour.
+    pub fn toward_track(&self, rgb: Rgb, t: f64) -> Rgb {
+        if t <= 0.0 {
             return rgb;
         }
-        let mix = |c: u8, t: u8| (c as f64 + (t as f64 - c as f64) * self.fade).round() as u8;
+        let t = t.min(1.0);
+        let mix = |c: u8, k: u8| (c as f64 + (k as f64 - c as f64) * t).round() as u8;
         (mix(rgb.0, self.p.track.0), mix(rgb.1, self.p.track.1), mix(rgb.2, self.p.track.2))
     }
 
@@ -765,6 +812,16 @@ mod tests {
         assert_eq!((l.bar.as_str(), l.gauges), ("█", Gauges::Solid { warn_at: 0.7, err_at: 0.95 }));
         let classic = Look::from_config(&ThemeConfig { preset: Some("classic".into()), ..Default::default() });
         assert_eq!(classic.unwrap(), Look::classic());
+        assert!(!Look::classic().tabs && Look::classic().history == History::Blocks);
+        let mixed = ThemeConfig {
+            preset: Some("classic".into()),
+            tabs: Some(true),
+            history: Some("dots".into()),
+            tab: Some("#102030".into()),
+            ..Default::default()
+        };
+        let m = Look::from_config(&mixed).unwrap();
+        assert_eq!((m.tabs, m.history, m.p.tab), (true, History::Dots, (0x10, 0x20, 0x30)));
         let to_solid =
             ThemeConfig { preset: Some("classic".into()), gauges: Some("solid".into()), ..Default::default() };
         assert_eq!(Look::from_config(&to_solid).unwrap().gauges, Gauges::Solid { warn_at: 0.85, err_at: 0.95 });
@@ -775,6 +832,7 @@ mod tests {
             ThemeConfig { err_at: Some(120.0), ..Default::default() },
             ThemeConfig { bar: Some("██".into()), ..Default::default() },
             ThemeConfig { load: Some(vec![]), ..Default::default() },
+            ThemeConfig { history: Some("lines".into()), ..Default::default() },
         ] {
             assert!(Look::from_config(&bad).is_err(), "{bad:?}");
         }
@@ -802,8 +860,10 @@ mod tests {
         // history fades so the current gauge stands out; classic does not fade
         assert_ne!(th.faded(p.accent), p.accent);
         assert_eq!(classic.faded(classic.p.accent), classic.p.accent);
-        // ASCII keeps ASCII gauges whatever the look says
-        assert_eq!(Theme::with(ColorMode::True, true, Look::dark()).bar, "#");
+        // ASCII keeps ASCII gauges and block history whatever the look says
+        let ascii = Theme::with(ColorMode::True, true, Look::dark());
+        assert_eq!((ascii.bar.as_str(), ascii.dots), ("#", false));
+        assert!(th.dots && th.tabs && !classic.dots && !classic.tabs);
     }
 
     #[test]

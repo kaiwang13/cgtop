@@ -79,6 +79,9 @@ struct Cli {
     /// ASCII-only glyphs (unusual fonts / terminals)
     #[arg(long)]
     ascii: bool,
+    /// No mouse (keeps the terminal's own text selection)
+    #[arg(long)]
+    no_mouse: bool,
     /// Simulate N servers (default 6): try the UI without any server
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "6")]
     demo: Option<usize>,
@@ -211,7 +214,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
     spawn_input(tx.clone());
     spawn_signals(tx)?;
-    app::run_tui(app, rx, workers)?;
+    app::run_tui(app, rx, workers, !cli.no_mouse && fc.mouse.unwrap_or(true))?;
     Ok(ExitCode::SUCCESS)
 }
 

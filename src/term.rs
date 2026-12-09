@@ -1,16 +1,17 @@
-//! Terminal ownership: raw mode + alternate screen, always restored — on quit,
-//! error, panic, SIGTERM/SIGHUP, and around Ctrl-Z suspension.
+//! Terminal ownership: raw mode + alternate screen (+ mouse reporting), always
+//! restored — on quit, error, panic, SIGTERM/SIGHUP, and around Ctrl-Z suspension.
 
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::DisableMouseCapture;
 use ratatui::crossterm::terminal::{
     self, BeginSynchronizedUpdate, Clear, ClearType, DisableLineWrap, EnableLineWrap, EndSynchronizedUpdate,
     EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::crossterm::{cursor, execute, queue};
 use ratatui::layout::Rect;
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,17 +19,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Message of a panic that happened while the TUI was active.
 pub static PANIC_MSG: Mutex<Option<String>> = Mutex::new(None);
+/// Report mouse clicks and the wheel while the TUI is active.
+static MOUSE: AtomicBool = AtomicBool::new(false);
 
 fn enter_raw() -> io::Result<()> {
     terminal::enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, cursor::Hide, DisableLineWrap)?;
     TUI_ACTIVE.store(true, Ordering::SeqCst);
+    if MOUSE.load(Ordering::SeqCst) {
+        // presses, releases and the wheel only (no motion events), SGR coordinates
+        let mut out = io::stdout();
+        out.write_all(b"\x1b[?1000h\x1b[?1006h")?;
+        out.flush()?;
+    }
     Ok(())
 }
 
 /// Best-effort, idempotent restore of the user's terminal.
 pub fn restore() {
     if TUI_ACTIVE.swap(false, Ordering::SeqCst) {
+        if MOUSE.load(Ordering::SeqCst) {
+            let _ = execute!(io::stdout(), DisableMouseCapture);
+        }
         let _ = execute!(io::stdout(), EndSynchronizedUpdate, LeaveAlternateScreen, cursor::Show, EnableLineWrap);
         let _ = terminal::disable_raw_mode();
     }
@@ -39,7 +51,9 @@ pub struct Tui {
 }
 
 impl Tui {
-    pub fn enter() -> io::Result<Self> {
+    /// Take the terminal; `mouse` turns on click and wheel reporting.
+    pub fn enter(mouse: bool) -> io::Result<Self> {
+        MOUSE.store(mouse, Ordering::SeqCst);
         enter_raw()?;
         let term = match Terminal::new(CrosstermBackend::new(io::stdout())) {
             Ok(t) => t,

@@ -164,6 +164,62 @@ fn details_show_the_card_with_processes_below() {
     assert!(render(&mut a, 160, 50).contains("enter details"));
 }
 
+#[test]
+fn mouse_clicks_wheel_and_buttons() {
+    use cgtop::app::{AppEvent, ProcSort};
+    use ratatui::crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let mouse = |a: &mut App, kind, x: i32, y: i32, t: Instant| {
+        let ev = MouseEvent { kind, column: x as u16, row: y as u16, modifiers: KeyModifiers::NONE };
+        a.handle(AppEvent::Input(Event::Mouse(ev)), t);
+    };
+    let left = MouseEventKind::Down(MouseButton::Left);
+    let t0 = Instant::now();
+    let mut a = app(5, ColorMode::True, ViewMode::Auto);
+    let _ = render(&mut a, 160, 45);
+    assert_eq!(a.hits.hosts.len(), a.hosts.len(), "every server box is clickable");
+    // a click selects a server, a double-click opens its details
+    let (x, y, w, h, _) = *a.hits.hosts.iter().find(|r| r.4 == 2).unwrap();
+    mouse(&mut a, left, x + w / 2, y + h / 2, t0);
+    assert_eq!((a.sel, a.detail.is_none()), (2, true));
+    mouse(&mut a, left, x + 1, y + 1, t0 + Duration::from_millis(200));
+    assert_eq!(a.detail.as_ref().map(|d| d.host), Some(2));
+    assert_eq!(a.procs_ctl.last(), Some(&(2, true)), "details start the process lease");
+    // details: a header click sorts, a row click selects, the wheel scrolls
+    let _ = render(&mut a, 160, 45);
+    let t = a.hits.table.clone().expect("process table geometry");
+    assert!(t.rows >= 5, "{t:?}");
+    let gpu = t.sorts.iter().find(|s| s.2 == ProcSort::Gpu).unwrap();
+    mouse(&mut a, left, gpu.0 + 1, t.header_y, t0);
+    assert_eq!(a.proc_sort, ProcSort::Gpu);
+    mouse(&mut a, left, 30, t.top + 4, t0);
+    let _ = render(&mut a, 160, 45);
+    assert_eq!(a.detail.as_ref().unwrap().sel, 4);
+    mouse(&mut a, MouseEventKind::ScrollDown, 30, t.top, t0);
+    let _ = render(&mut a, 160, 45);
+    assert_eq!(a.detail.as_ref().unwrap().sel, 7, "the wheel moves three processes");
+    // footer hints are buttons: "esc back" leaves the details
+    let esc = *a.hits.keys.iter().find(|k| k.3 == KeyCode::Esc).unwrap();
+    mouse(&mut a, left, esc.0, esc.2, t0);
+    assert!(a.detail.is_none());
+    // overview: the wheel moves the selection, "p pause" pauses, a click closes help
+    a.sel = 0;
+    let _ = render(&mut a, 160, 45);
+    mouse(&mut a, MouseEventKind::ScrollDown, 80, 20, t0);
+    assert_ne!(a.sel, 0);
+    let pause = *a.hits.keys.iter().find(|k| k.3 == KeyCode::Char('p')).unwrap();
+    mouse(&mut a, left, pause.1 - 1, pause.2, t0);
+    assert!(a.paused);
+    a.help = true;
+    mouse(&mut a, left, 3, 3, t0);
+    assert!(!a.help && a.paused, "a click only closes the help");
+    // the wheel and clicks also work in a dense view
+    a.view = ViewMode::Rows;
+    let _ = render(&mut a, 120, 30);
+    let (x, y, ..) = *a.hits.hosts.iter().find(|r| r.4 == 4).unwrap();
+    mouse(&mut a, left, x + 2, y, t0 + Duration::from_secs(5));
+    assert_eq!(a.sel, 4);
+}
+
 /// Look for snapshots: the preset named by `CGTOP_THEME`, else the default.
 fn snapshot_theme(mode: ColorMode, ascii: bool) -> Theme {
     match std::env::var("CGTOP_THEME") {

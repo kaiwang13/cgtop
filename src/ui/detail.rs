@@ -3,7 +3,7 @@
 
 use super::card::{self, Ctx};
 use super::{layout, procs};
-use crate::app::App;
+use crate::app::{App, TableHits};
 use crate::data::model::{HostState, Status};
 use ratatui::buffer::Buffer;
 use std::time::Instant;
@@ -71,8 +71,9 @@ pub fn prepare(app: &mut App, w: i32, bh: i32, now: Instant) -> String {
     procs::prepare(app, (bh - s.card - 1).max(1) as usize)
 }
 
-pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
-    let Some(d) = &app.detail else { return };
+/// Draw the card and the table; returns the table's geometry for clicks.
+pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) -> Option<TableHits> {
+    let Some(d) = &app.detail else { return None };
     let h = &app.hosts[d.host];
     let s = split_now(app, h, w, bh, cx.now);
     if s.gc == 0 {
@@ -80,7 +81,7 @@ pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
     } else {
         card::card(buf, cx, h, 0, 1, w, s.card, false, s.gc, true);
     }
-    procs::table(buf, cx, app, 1 + s.card, w, bh - s.card);
+    procs::table(buf, cx, app, 1 + s.card, w, bh - s.card)
 }
 
 /// Body height of a `--once` snapshot: the full card and up to 60 processes.

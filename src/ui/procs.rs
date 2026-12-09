@@ -4,7 +4,7 @@
 
 use super::card::Ctx;
 use super::draw::{fill, text, text_right};
-use crate::app::{App, ProcSort};
+use crate::app::{App, ProcSort, TableHits};
 use crate::data::model::Status;
 use crate::data::protocol::Proc;
 use crate::data::view::ProcCells;
@@ -79,17 +79,22 @@ pub fn prepare(app: &mut App, vis: usize) -> String {
 }
 
 /// The table in rows `y .. y + ht`: column header, then one row per process.
-pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) {
-    let Some(d) = &app.detail else { return };
+/// Returns where it put the header columns and the rows (for mouse clicks).
+pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) -> Option<TableHits> {
+    let Some(d) = &app.detail else { return None };
     if ht < 1 {
-        return;
+        return None;
     }
     let th = cx.th;
     let host = &app.hosts[d.host];
     let cols = columns(w);
     fill(buf, 0, y, w, 1, " ", th.on_panel(Style::new()));
     let mut x = 0;
+    let mut hits = TableHits { header_y: y, sorts: Vec::new(), top: y + 1, rows: 0 };
     for c in &cols {
+        if let Some(s) = c.sort {
+            hits.sorts.push((x, x + c.w + 1, s));
+        }
         let active = c.sort == Some(app.proc_sort);
         let label = if active { format!("{}{}", c.name, if th.ascii { "v" } else { "▼" }) } else { c.name.into() };
         let st = th.on_panel(if active { th.bold(th.p.accent) } else { th.bold(th.p.muted) });
@@ -111,25 +116,26 @@ pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) {
         }
     };
     if matches!(st, Status::Down(_) | Status::Connecting(_)) && host.procs.is_none() {
-        return empty(buf, "waiting for the server to come back…", th.fg(th.p.muted));
+        empty(buf, "waiting for the server to come back…", th.fg(th.p.muted));
+        return Some(hits);
     }
     let Some(list) = host.procs.as_ref() else {
         if !host.hello.host.is_empty() && host.hello.py.is_empty() {
-            return empty(
-                buf,
-                "the process list needs python on this server (it runs the POSIX-sh collector)",
-                th.fg(th.p.warn),
-            );
+            let msg = "the process list needs python on this server (it runs the POSIX-sh collector)";
+            empty(buf, msg, th.fg(th.p.warn));
+            return Some(hits);
         }
         let msg = format!(
             "{} collecting the process list{}",
             th.status_icon(Status::Connecting(Default::default())),
             th.g.ellipsis
         );
-        return empty(buf, &msg, th.fg(th.p.accent));
+        empty(buf, &msg, th.fg(th.p.accent));
+        return Some(hits);
     };
     if let Some(e) = &list.error {
-        return empty(buf, &format!("process list error: {e}"), th.fg(th.p.err));
+        empty(buf, &format!("process list error: {e}"), th.fg(th.p.err));
+        return Some(hits);
     }
     let mem_total = host.frame.mem.map(|m| m[0]).unwrap_or(0.0);
     let vis = (ht - 1) as usize;
@@ -137,7 +143,9 @@ pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) {
     for (row, &k) in order.iter().skip(d.offset).take(vis).enumerate() {
         let selected = d.offset + row == d.sel;
         proc_row(buf, th, &list.procs[k], &cols, cmd_x, y + 1 + row as i32, w, selected, mem_total);
+        hits.rows = row as i32 + 1;
     }
+    Some(hits)
 }
 
 #[allow(clippy::too_many_arguments)]

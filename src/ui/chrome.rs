@@ -7,6 +7,7 @@ use crate::data::view::ClusterSummary;
 use crate::ui::theme::{ColorMode, Rgb, Theme};
 use crate::util::{fmt_pair, truncate, width};
 use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use std::time::Instant;
 
@@ -77,7 +78,16 @@ pub fn header(buf: &mut Buffer, app: &App, now: Instant, w: i32) {
     }
 }
 
-pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &str) {
+/// Key hints (clickable: their spans go to `buttons`) and the note or message.
+pub fn footer(
+    buf: &mut Buffer,
+    app: &App,
+    now: Instant,
+    w: i32,
+    y: i32,
+    note: &str,
+    buttons: &mut Vec<(i32, i32, i32, KeyCode)>,
+) {
     let th = &app.theme;
     let p = |st: Style| th.on_panel(st);
     fill(buf, 0, y, w, 1, " ", p(Style::new()));
@@ -93,42 +103,50 @@ pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &
         app.view.name().to_string()
     };
     let (ud, lr) = if th.ascii { ("j/k", "h/l") } else { ("↑↓", "←→") };
-    let items: Vec<(&str, String)> = if app.detail.is_some() {
+    let pause = if app.paused { "resume" } else { "pause" };
+    let key = |c: char| Some(KeyCode::Char(c));
+    let items: Vec<(&str, String, Option<KeyCode>)> = if app.detail.is_some() {
         vec![
-            ("q", "quit".into()),
-            ("esc", "back".into()),
-            (ud, "scroll".into()),
-            ("s", format!("sort:{}", app.proc_sort.name())),
-            (lr, "server".into()),
-            ("p", if app.paused { "resume".into() } else { "pause".into() }),
-            ("?", "help".into()),
+            ("q", "quit".into(), key('q')),
+            ("esc", "back".into(), Some(KeyCode::Esc)),
+            (ud, "scroll".into(), None),
+            ("s", format!("sort:{}", app.proc_sort.name()), key('s')),
+            (lr, "server".into(), None),
+            ("p", pause.into(), key('p')),
+            ("?", "help".into(), key('?')),
         ]
     } else {
         vec![
-            ("q", "quit".into()),
-            (th.g.arrows, "select".into()),
-            ("enter", "details".into()),
-            ("v", format!("view:{view}")),
-            ("s", format!("sort:{}", app.sort.name())),
-            ("p", if app.paused { "resume".into() } else { "pause".into() }),
-            ("r", "reconnect".into()),
-            ("?", "help".into()),
+            ("q", "quit".into(), key('q')),
+            (th.g.arrows, "select".into(), None),
+            ("enter", "details".into(), Some(KeyCode::Enter)),
+            ("v", format!("view:{view}"), key('v')),
+            ("s", format!("sort:{}", app.sort.name()), key('s')),
+            ("p", pause.into(), key('p')),
+            ("r", "reconnect".into(), key('r')),
+            ("?", "help".into(), key('?')),
         ]
     };
     let (mut x, limit) = (1, w - mw - 1);
-    for (k, d) in items {
+    for (k, d, code) in items {
         if x + width(k) as i32 + 1 + width(&d) as i32 > limit {
             break;
         }
+        let x0 = x;
         x = text(buf, x, y, k, p(th.bold(th.p.accent)), limit - x);
-        x = text(buf, x + 1, y, &d, p(th.fg(th.p.muted)), limit - x) + 2;
+        x = text(buf, x + 1, y, &d, p(th.fg(th.p.muted)), limit - x);
+        if let Some(code) = code {
+            buttons.push((x0, x, y, code));
+        }
+        x += 2;
     }
 }
 
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("q  Ctrl-C", "quit"),
     ("arrows  hjkl", "move the selection"),
     ("PgUp PgDn Home End", "jump"),
+    ("mouse", "click selects · double-click: details · wheel scrolls"),
     ("Enter  z", "details of the selected server: history, processes below"),
     ("  ↑↓  PgUp PgDn", "  in details: move through the processes"),
     ("  s  ←→  Esc", "  in details: sort cpu/mem/gpu/vram/pid · server · back"),

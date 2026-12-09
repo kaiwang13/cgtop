@@ -8,7 +8,9 @@ use crate::data::worker::{HostEvent, Workers};
 use crate::term::Tui;
 use crate::ui::theme::Theme;
 use crate::ui::{self, layout::Level, layout::ViewMode};
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -62,6 +64,31 @@ pub struct Detail {
     pub page: usize,
 }
 
+/// Where the last frame drew what, in screen cells, so clicks find their target.
+#[derive(Clone, Debug, Default)]
+pub struct Hits {
+    /// servers: (x, y, w, h, host id)
+    pub hosts: Vec<(i32, i32, i32, i32, usize)>,
+    /// footer hints that work as buttons: (x0, x1, y, key)
+    pub keys: Vec<(i32, i32, i32, KeyCode)>,
+    /// the process table of the detail view
+    pub table: Option<TableHits>,
+}
+
+/// Geometry of the process table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableHits {
+    /// row of the column header, and its sortable columns: (x0, x1, key)
+    pub header_y: i32,
+    pub sorts: Vec<(i32, i32, ProcSort)>,
+    /// first screen row of the processes and how many rows show one
+    pub top: i32,
+    pub rows: i32,
+}
+
+/// Two clicks on the same server within this time open its details.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
 /// Everything the interactive loop reacts to.
 #[derive(Debug)]
 pub enum AppEvent {
@@ -104,6 +131,10 @@ pub struct App {
     pub proc_sort: ProcSort,
     /// Process-list leases to start / stop: (host id, wanted).
     pub procs_ctl: Vec<(usize, bool)>,
+    /// Clickable regions of the last frame.
+    pub hits: Hits,
+    /// Last click on a server (for double-clicks).
+    last_click: Option<(Instant, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -144,6 +175,8 @@ impl App {
             detail: None,
             proc_sort: ProcSort::Cpu,
             procs_ctl: Vec::new(),
+            hits: Hits::default(),
+            last_click: None,
         }
     }
 
@@ -205,6 +238,7 @@ impl App {
                 Dirty::Input
             }
             AppEvent::Input(Event::Resize(..)) => Dirty::Input,
+            AppEvent::Input(Event::Mouse(m)) => self.on_mouse(m, now),
             AppEvent::Input(_) => Dirty::None,
             AppEvent::Signal(sig) if sig == libc::SIGCONT => {
                 self.redraw = true;
@@ -238,6 +272,70 @@ impl App {
     /// Row order (indices into the host's process list) for a sort key.
     pub fn sorted_procs(&self, host: usize, sort: ProcSort) -> Vec<usize> {
         self.hosts.get(host).and_then(|h| h.procs.as_ref()).map(|l| view::sort_procs(l, sort)).unwrap_or_default()
+    }
+
+    /// Clicks select (a double-click opens a server's details; in the process
+    /// table a header sorts, a row selects); the wheel scrolls; footer hints
+    /// are buttons.
+    pub fn on_mouse(&mut self, m: MouseEvent, now: Instant) -> Dirty {
+        let (x, y) = (m.column as i32, m.row as i32);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.click(x, y, now),
+            MouseEventKind::ScrollDown => self.wheel(KeyCode::Down, now),
+            MouseEventKind::ScrollUp => self.wheel(KeyCode::Up, now),
+            _ => return Dirty::None,
+        }
+        Dirty::Input
+    }
+
+    fn click(&mut self, x: i32, y: i32, now: Instant) {
+        if self.help {
+            self.help = false;
+            return;
+        }
+        let button = self.hits.keys.iter().find(|&&(x0, x1, ky, _)| ky == y && (x0..x1).contains(&x));
+        if let Some(&(.., code)) = button {
+            return self.on_key(KeyEvent::from(code), now);
+        }
+        if let Some(t) = &self.hits.table {
+            let sort = (y == t.header_y).then(|| t.sorts.iter().find(|s| (s.0..s.1).contains(&x)).map(|s| s.2));
+            let row = (t.top..t.top + t.rows).contains(&y).then(|| (y - t.top) as usize);
+            if let Some(Some(sort)) = sort {
+                self.proc_sort = sort;
+                self.flash(format!("processes sorted by {}", sort.name()));
+            } else if let (Some(row), Some(d)) = (row, self.detail.as_mut()) {
+                d.sel = d.offset + row;
+                d.sel_pid = None; // the renderer pins the newly selected process
+            }
+            return;
+        }
+        let at = |&&(hx, hy, hw, hh, _): &&(i32, i32, i32, i32, usize)| {
+            (hx..hx + hw).contains(&x) && (hy..hy + hh).contains(&y)
+        };
+        let Some(&(.., id)) = self.hits.hosts.iter().find(at) else { return };
+        let double = self.last_click.is_some_and(|(t, h)| h == id && now.saturating_duration_since(t) <= DOUBLE_CLICK);
+        self.sel = id;
+        if double {
+            self.last_click = None;
+            self.open_detail(id);
+        } else {
+            self.last_click = Some((now, id));
+        }
+    }
+
+    /// The wheel moves the selection: three processes in the details, one
+    /// server in the overview.
+    fn wheel(&mut self, code: KeyCode, now: Instant) {
+        if self.help {
+            return;
+        }
+        if self.detail.is_some() {
+            for _ in 0..3 {
+                self.detail_key(code, now);
+            }
+        } else {
+            self.navigate(code, now);
+        }
     }
 
     fn detail_key(&mut self, code: KeyCode, now: Instant) {
@@ -357,8 +455,8 @@ impl App {
 
 /// Interactive loop: render on input immediately, on data at most every
 /// `min(interval/2, 0.5 s)`, otherwise once a second (8×/s while connecting).
-pub fn run_tui(mut app: App, rx: Receiver<AppEvent>, mut workers: Workers) -> anyhow::Result<()> {
-    let mut tui = Tui::enter()?;
+pub fn run_tui(mut app: App, rx: Receiver<AppEvent>, mut workers: Workers, mouse: bool) -> anyhow::Result<()> {
+    let mut tui = Tui::enter(mouse)?;
     let result = (|| -> anyhow::Result<()> {
         let mut last = Instant::now() - Duration::from_secs(10);
         let mut dirty = Dirty::Input;

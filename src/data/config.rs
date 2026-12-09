@@ -17,6 +17,8 @@ pub struct FileConfig {
     pub sort: Option<String>,
     pub color: Option<String>,
     pub ascii: Option<bool>,
+    /// mouse: click, double-click, wheel (default on)
+    pub mouse: Option<bool>,
     pub idle_gpu_util: Option<f64>,
     pub idle_gpu_mem: Option<f64>,
     pub theme: ThemeConfig,
@@ -44,6 +46,10 @@ pub struct ThemeConfig {
     pub err_at: Option<f64>,
     /// glyph of gauge cells, e.g. "━", "▆" or "█"
     pub bar: Option<String>,
+    /// card titles on tabs, inset section rules (the classic preset: false)
+    pub tabs: Option<bool>,
+    /// "dots" (braille, finer) or "blocks" (the classic look)
+    pub history: Option<String>,
     pub text: Option<String>,
     pub muted: Option<String>,
     pub faint: Option<String>,
@@ -58,6 +64,7 @@ pub struct ThemeConfig {
     pub track: Option<String>,
     pub panel: Option<String>,
     pub note: Option<String>,
+    pub tab: Option<String>,
     pub ink: Option<String>,
     pub sel_bg: Option<String>,
     pub sel_fg: Option<String>,
@@ -143,6 +150,7 @@ view = "auto"             # auto | cards | compact | rows | tiles
 sort = "config"           # config | name | cpu | gpu | vram
 color = "auto"            # auto | truecolor | 256 | 16 | none
 ascii = false             # ASCII-only glyphs for unusual fonts
+mouse = true              # click / double-click / wheel; false keeps the terminal's text selection
 
 idle_gpu_util = 10.0      # a GPU is "idle" below this utilisation (%)
 idle_gpu_mem = 5.0        # … and below this VRAM use (% of total)
@@ -154,7 +162,9 @@ preset = "dark"           # dark | light | classic (the 1.0 colours)
 # warn_at = 85            # solid gauges: MEM/SHM/VRAM turn amber from here (%) …
 # err_at = 95             # … and red from here
 # bar = "━"               # glyph of gauge cells, e.g. "▆" or "█"
-# accent = "#58a6ff"      # also: text muted faint border label ok warn err gpu vram track panel note ink sel_bg sel_fg
+# tabs = true             # card titles on tabs, inset section rules
+# history = "dots"        # dots: braille curves | blocks: the classic sparklines
+# accent = "#58a6ff"      # also: text muted faint border label ok warn err gpu vram track panel note tab ink sel_bg sel_fg
 # load = ["#346ec8", "#79b8ff"]       # CPU/GPU gauges, low → high (one colour = uniform)
 # capacity = ["#7a64cd", "#b496ff"]   # MEM/SHM/VRAM gauges
 # series = ["#79b8ff", "#6ccc8c", "#e5ba5c", "#b998ff"]   # per-GPU curves
