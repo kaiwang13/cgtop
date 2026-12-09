@@ -449,47 +449,81 @@ pub fn line_chart(
     }
 }
 
+/// Box-drawing glyph for a cell whose lines leave by `arms` (up 1, down 2,
+/// left 4, right 8): rounded corners, straight junctions where three or four meet.
+fn box_glyph(arms: u8) -> &'static str {
+    match arms {
+        3 => "│",
+        12 => "─",
+        10 => "╭",
+        6 => "╮",
+        9 => "╰",
+        5 => "╯",
+        11 => "├",
+        7 => "┤",
+        14 => "┬",
+        13 => "┴",
+        15 => "┼",
+        1 | 2 => "│",
+        _ => "─",
+    }
+}
+
 /// Line chart of thin box-drawing curves (`─╭╮╰╯│`), one sample per column and
-/// one level per row: clean, continuous lines in each series' colour, over a
-/// faint baseline and 50 % guide.  Where curves cross, the later series is on top.
+/// one level per row, in each series' colour over a faint baseline.  Every
+/// line adds its directions to the cells it passes, and a cell shared by
+/// several lines draws the junction of all of them (`┬ ┴ ├ ┤ ┼`): no line is
+/// ever cut where another crosses it.  A shared cell takes the later colour.
+/// Lines change row with a little hysteresis, so jitter does not draw combs.
 #[allow(clippy::too_many_arguments)]
 fn curves(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, series: &[(&VecDeque<f32>, Rgb)], vmax: f32) {
+    const U: u8 = 1;
+    const D: u8 = 2;
+    const L: u8 = 4;
+    const R: u8 = 8;
     let (cw, ch) = (w as usize, h as usize);
     let norm = |v: f32| if v.is_finite() { (v / vmax).clamp(0.0, 1.0) } else { 0.0 };
-    let row_y = |r: usize| y + (ch - 1 - r) as i32; // r counts rows from the bottom
-    let guide = th.fg(th.p.track);
     for cx in 0..w {
-        cell(buf, x + cx, row_y(0), "─", guide);
-        if ch >= 4 {
-            cell(buf, x + cx, row_y(((ch - 1) as f32 * 0.5).round() as usize), "┄", guide);
-        }
+        cell(buf, x + cx, y + h - 1, "─", th.fg(th.p.track));
     }
-    for (vals, rgb) in series {
-        let st = th.fg(*rgb);
+    let mut arms = vec![0u8; cw * ch];
+    let mut owner = vec![0usize; cw * ch];
+    for (si, (vals, _)) in series.iter().enumerate() {
         let n = vals.len().min(cw);
         let mut prev: Option<usize> = None;
         for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
-            let cx = x + (cw - n + i) as i32;
-            let r = (norm(*v) * (ch - 1) as f32).round() as usize;
+            let c = cw - n + i;
+            // row from the bottom; a line changes row only when the value really
+            // moved (¾ of a row), so noise at a row boundary does not flicker
+            let exact = norm(*v) * (ch - 1) as f32;
+            let r = match prev {
+                Some(p) if (exact - p as f32).abs() < 0.75 => p,
+                _ => exact.round() as usize,
+            };
+            let mut add = |rr: usize, m: u8| {
+                let k = (ch - 1 - rr) * cw + c;
+                arms[k] |= m;
+                owner[k] = si;
+            };
             match prev {
                 Some(p) if p < r => {
-                    cell(buf, cx, row_y(p), "╯", st);
-                    for rr in p + 1..r {
-                        cell(buf, cx, row_y(rr), "│", st);
-                    }
-                    cell(buf, cx, row_y(r), "╭", st);
+                    add(p, L | U);
+                    (p + 1..r).for_each(|rr| add(rr, U | D));
+                    add(r, D | R);
                 }
                 Some(p) if p > r => {
-                    cell(buf, cx, row_y(p), "╮", st);
-                    for rr in r + 1..p {
-                        cell(buf, cx, row_y(rr), "│", st);
-                    }
-                    cell(buf, cx, row_y(r), "╰", st);
+                    add(p, L | D);
+                    (r + 1..p).for_each(|rr| add(rr, U | D));
+                    add(r, U | R);
                 }
-                _ => cell(buf, cx, row_y(r), "─", st),
+                _ => add(r, L | R),
             }
             prev = Some(r);
         }
+    }
+    for (k, &m) in arms.iter().enumerate().filter(|(_, m)| **m != 0) {
+        let (cx, cy) = ((k % cw) as i32, (k / cw) as i32);
+        cell(buf, x + cx, y + cy, box_glyph(m), th.fg(series[owner[k]].1));
     }
 }
 
@@ -515,16 +549,90 @@ mod tests {
         use ratatui::layout::Rect;
         let th = Theme::new(ColorMode::True, false);
         assert_eq!(th.history, History::Solid);
-        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 5));
+        let col = |buf: &Buffer, x: u16, h: u16| (0..h).map(|y| buf[(x, y)].symbol().to_string()).collect::<String>();
         // 0 % for two samples, then 100 %: a flat line, a rise, a flat line
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 5));
         let step: VecDeque<f32> = vec![0.0, 0.0, 100.0, 100.0].into();
         line_chart(&mut buf, &th, 0, 0, 4, 5, &[(&step, (255, 0, 0))], 100.0);
-        let col = |x: u16| (0..5).map(|y| buf[(x, y)].symbol().to_string()).collect::<Vec<_>>().join("");
-        assert_eq!(col(0), "  ┄ ─", "0 %: on the baseline, the 50 % guide above");
-        assert_eq!(col(2), "╭│││╯", "the rise: from the corner at 0 % up to the corner at 100 %");
-        assert_eq!(col(3), "─ ┄ ─");
+        assert_eq!(col(&buf, 0, 5), "    ─", "0 %: on the baseline");
+        assert_eq!(col(&buf, 2, 5), "╭│││╯", "the rise, corner to corner");
+        assert_eq!(col(&buf, 3, 5), "─   ─", "100 %, over the faint baseline");
         assert_eq!(buf[(2, 0)].fg, Color::Rgb(255, 0, 0));
-        assert_eq!(buf[(0, 2)].fg, Color::Rgb(th.p.track.0, th.p.track.1, th.p.track.2), "faint 50 % guide");
+        // two lines crossing join at junctions instead of cutting each other
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 3));
+        let up: VecDeque<f32> = vec![0.0, 100.0].into();
+        let down: VecDeque<f32> = vec![100.0, 0.0].into();
+        line_chart(&mut buf, &th, 0, 0, 2, 3, &[(&up, (255, 0, 0)), (&down, (0, 0, 255))], 100.0);
+        assert_eq!(col(&buf, 1, 3), "┬│┴");
+    }
+
+    #[test]
+    fn curves_ignore_jitter_but_follow_real_moves() {
+        use crate::ui::theme::{ColorMode, Theme};
+        use ratatui::layout::Rect;
+        let th = Theme::new(ColorMode::True, false);
+        // 9 rows: 12.5 % per row.  Jitter of ±7 % around 50 % (rows 3.5‥4.6, which
+        // plain rounding would split over two rows) stays on one; a dip is drawn.
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 9));
+        let v: VecDeque<f32> = vec![50.0, 58.0, 45.0, 57.0, 10.0, 52.0, 44.0, 57.0].into();
+        line_chart(&mut buf, &th, 0, 0, 8, 9, &[(&v, (255, 0, 0))], 100.0);
+        let row = |y: u16| (0..8).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        assert_eq!(row(4), "────╮╭──", "steady around 50-60 %: one flat line, then the dip");
+        assert_eq!(row(7), "    ╰╯  ", "the dip to 10 % reaches down");
+    }
+
+    #[test]
+    fn curves_never_break() {
+        use crate::ui::theme::{ColorMode, Theme};
+        use ratatui::layout::Rect;
+        // eight noisy series with dips, like busy GPUs: wherever a line leaves a
+        // cell, the neighbouring cell has a line coming in
+        let th = Theme::new(ColorMode::True, false);
+        let (w, h) = (60u16, 9u16);
+        let mut seed = 7u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f32 / (1u64 << 31) as f32
+        };
+        let series: Vec<VecDeque<f32>> = (0..8)
+            .map(|g| (0..80).map(|t| if (t + 11 * g) % 45 < 3 { 40.0 } else { 55.0 + 45.0 * rnd() }).collect())
+            .collect();
+        let refs: Vec<(&VecDeque<f32>, Rgb)> = series.iter().map(|s| (s, (200, 200, 200))).collect();
+        let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+        line_chart(&mut buf, &th, 0, 0, w as i32, h as i32, &refs, 100.0);
+        let arms = |x: u16, y: u16| -> u8 {
+            match buf[(x, y)].symbol() {
+                "│" => 3,
+                "─" => 12,
+                "╭" => 10,
+                "╮" => 6,
+                "╰" => 9,
+                "╯" => 5,
+                "├" => 11,
+                "┤" => 7,
+                "┬" => 14,
+                "┴" => 13,
+                "┼" => 15,
+                _ => 0,
+            }
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let a = arms(x, y);
+                if a & 8 != 0 && x + 1 < w {
+                    assert!(arms(x + 1, y) & 4 != 0, "line cut right of ({x},{y})");
+                }
+                if a & 4 != 0 && x > 0 {
+                    assert!(arms(x - 1, y) & 8 != 0, "line cut left of ({x},{y})");
+                }
+                if a & 1 != 0 {
+                    assert!(y > 0 && arms(x, y - 1) & 2 != 0, "line cut above ({x},{y})");
+                }
+                if a & 2 != 0 {
+                    assert!(y + 1 < h && arms(x, y + 1) & 1 != 0, "line cut below ({x},{y})");
+                }
+            }
+        }
     }
 
     #[test]

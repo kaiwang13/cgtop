@@ -26,9 +26,11 @@
 - Refined frames: card titles on tabs (the selected server's in the accent
   colour), inset section rules, a quiet selection frame.
 - History in solid shapes: block sparklines that fade with age, area charts with
-  a crisp top edge over a fill fading to the baseline, and one thin box-drawing
-  curve per GPU over a faint baseline and 50 % guide.  `history = "dots"` draws
-  braille instead; `history = "blocks"` and `tabs = false` give the classic forms.
+  a crisp top edge over a fill fading to the baseline, and one thin, continuous
+  box-drawing curve per GPU.  Curves that meet join at junctions (┬ ┴ ├ ┤ ┼)
+  instead of cutting each other, and a line changes row only when its value
+  really moves, so jitter does not draw combs.  `history = "dots"` draws braille
+  instead; `history = "blocks"` and `tabs = false` give the classic forms.
 - Mouse: click to select a server or a process, double-click for a server's
   details, wheel to scroll;
   footer key hints are buttons.  Only clicks and the wheel are reported;

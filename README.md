@@ -119,7 +119,8 @@ The default look uses colour only where it means something:
   servers and errors. Everything else is neutral grey.
 * History is drawn in solid shapes: sparklines that fade with age (the newest end
   is the strongest), area charts with a crisp top edge, and one thin, continuous
-  curve per GPU over a faint 50 % guide.
+  curve per GPU: curves join where they cross, and small jitter never makes a line
+  flicker between two rows.
 * Card titles sit on tabs; the selected server's tab is blue.
 * Numbers are bright and their units muted (`62`%, `69.1`/79.6G); the footer's
   key hints are keycaps (and buttons); cards get a gutter wherever it costs no
