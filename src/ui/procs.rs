@@ -5,10 +5,11 @@ use super::card::{self, Ctx};
 use super::draw::{fill, text, text_right};
 use super::layout;
 use crate::app::{App, ProcSort};
-use crate::model::{HostState, Status};
-use crate::protocol::Proc;
-use crate::theme::{ColorMode, Theme, pal};
-use crate::util::{MIB, fmt_dur, fmt_size, truncate, width};
+use crate::data::model::{HostState, Status};
+use crate::data::protocol::Proc;
+use crate::data::view::ProcCells;
+use crate::ui::theme::{ColorMode, Theme};
+use crate::util::{fmt_dur, truncate, width};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Modifier, Style};
 
@@ -48,28 +49,6 @@ fn columns(w: i32) -> Vec<Col> {
 /// Height of the server summary above the table.
 fn header_h(h: &HostState, w: i32, bh: i32) -> i32 {
     layout::compact_h(&card::shape(h), w).clamp(3, (bh / 3).max(3))
-}
-
-/// `"0,1,2,3,6"` → `"0-3,6"`.
-pub fn gpu_list(s: &str) -> String {
-    let mut v: Vec<u32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-    v.sort_unstable();
-    v.dedup();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < v.len() {
-        let mut j = i;
-        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
-            j += 1;
-        }
-        out.push(match j - i {
-            0 => v[i].to_string(),
-            1 => format!("{},{}", v[i], v[j]),
-            _ => format!("{}-{}", v[i], v[j]),
-        });
-        i = j + 1;
-    }
-    out.join(",")
 }
 
 /// Before drawing: keep the selection on its process, keep it on screen.
@@ -128,7 +107,7 @@ pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
     for c in &cols {
         let active = c.sort == Some(v.sort);
         let label = if active { format!("{}{}", c.name, if th.ascii { "v" } else { "▼" }) } else { c.name.into() };
-        let st = th.on_panel(if active { th.bold(pal::ACCENT) } else { th.bold(pal::MUTED) });
+        let st = th.on_panel(if active { th.bold(th.p.accent) } else { th.bold(th.p.muted) });
         if c.right {
             text_right(buf, x + c.w, y0, &label, st);
         } else {
@@ -136,7 +115,7 @@ pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
         }
         x += c.w + 1;
     }
-    text(buf, x, y0, "COMMAND", th.on_panel(th.bold(pal::MUTED)), w - x);
+    text(buf, x, y0, "COMMAND", th.on_panel(th.bold(th.p.muted)), w - x);
     let cmd_x = x;
 
     let st = host.status(cx.now, cx.s.stale_after());
@@ -144,14 +123,14 @@ pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
         text(buf, 2, y0 + 2, &truncate(msg, (w - 4).max(0) as usize, th.g.ellipsis), style, w - 4);
     };
     if matches!(st, Status::Down(_) | Status::Connecting(_)) && host.procs.is_none() {
-        return empty(buf, "waiting for the server to come back…", th.fg(pal::MUTED));
+        return empty(buf, "waiting for the server to come back…", th.fg(th.p.muted));
     }
     let Some(list) = host.procs.as_ref() else {
         if !host.hello.host.is_empty() && host.hello.py.is_empty() {
             return empty(
                 buf,
                 "the process list needs python on this server (it runs the POSIX-sh collector)",
-                th.fg(pal::YELLOW),
+                th.fg(th.p.warn),
             );
         }
         let msg = format!(
@@ -159,10 +138,10 @@ pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
             th.status_icon(Status::Connecting(Default::default())),
             th.g.ellipsis
         );
-        return empty(buf, &msg, th.fg(pal::ACCENT));
+        return empty(buf, &msg, th.fg(th.p.accent));
     };
     if let Some(e) = &list.error {
-        return empty(buf, &format!("process list error: {e}"), th.fg(pal::RED));
+        return empty(buf, &format!("process list error: {e}"), th.fg(th.p.err));
     }
     let mem_total = host.frame.mem.map(|m| m[0]).unwrap_or(0.0);
     let vis = (bh - ch - 1).max(0) as usize;
@@ -188,45 +167,45 @@ fn proc_row(
     let sel_style = if th.mode == ColorMode::Mono {
         Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
     } else {
-        th.bold(pal::INK).bg(th.c(pal::ACCENT))
+        th.bold(th.p.ink).bg(th.c(th.p.accent))
     };
     if sel {
         fill(buf, 0, y, w, 1, " ", sel_style);
     }
     let pick = |st: Style| if sel { sel_style } else { st };
+    let v = ProcCells::of(p, mem_total);
     let mut x = 0;
     for c in cols {
         let (s, st) = match c.name {
-            "PID" => (p.pid.to_string(), th.fg(pal::MUTED)),
-            "USER" => (truncate(&p.user, c.w as usize, th.g.ellipsis), th.fg(pal::FG)),
+            "PID" => (v.pid.clone(), th.fg(th.p.muted)),
+            "USER" => (truncate(&v.user, c.w as usize, th.g.ellipsis), th.fg(th.p.text)),
             "S" => {
-                let col = match p.state.as_str() {
-                    "R" => th.bold(pal::GREEN),
-                    "D" | "Z" => th.bold(pal::RED),
-                    "T" | "t" => th.fg(pal::YELLOW),
-                    _ => th.fg(pal::FAINT),
+                let col = match v.state.as_str() {
+                    "R" => th.bold(th.p.ok),
+                    "D" | "Z" => th.bold(th.p.err),
+                    "T" | "t" => th.fg(th.p.warn),
+                    _ => th.fg(th.p.faint),
                 };
-                (p.state.clone(), col)
+                (v.state.clone(), col)
             }
-            "THR" => (p.threads.to_string(), th.fg(pal::MUTED)),
+            "THR" => (v.threads.clone(), th.fg(th.p.muted)),
             "CPU%" => {
-                let s = if p.cpu >= 999.5 { format!("{:.0}", p.cpu) } else { format!("{:.1}", p.cpu) };
-                let st = if p.cpu < 0.05 { th.fg(pal::FAINT) } else { th.bold(th.heat.at(p.cpu / 100.0)) };
-                (s, st)
+                let st = if v.cpu_pct < 0.05 { th.fg(th.p.faint) } else { th.bold(th.heat.at(v.cpu_pct / 100.0)) };
+                (v.cpu.clone(), st)
             }
             "MEM%" => {
-                let f = if mem_total > 0.0 { p.rss / mem_total * 100.0 } else { 0.0 };
-                (format!("{f:.1}"), if f < 0.05 { th.fg(pal::FAINT) } else { th.fg(th.cool.at(f / 100.0)) })
+                let st = if v.mem_pct < 0.05 { th.fg(th.p.faint) } else { th.fg(th.cool.at(v.mem_pct / 100.0)) };
+                (v.mem.clone(), st)
             }
-            "RSS" => (fmt_size(p.rss), th.fg(pal::FG)),
-            "GPU" => (truncate(&gpu_list(&p.gpus), c.w as usize, th.g.ellipsis), th.bold(pal::GREEN)),
-            "GPU%" => match p.gpu_util {
-                Some(u) => (format!("{u:.0}"), th.bold(th.heat.at(u / 100.0))),
-                None => ("-".into(), th.fg(pal::FAINT)),
+            "RSS" => (v.rss.clone(), th.fg(th.p.text)),
+            "GPU" => (truncate(&v.gpus, c.w as usize, th.g.ellipsis), th.bold(th.p.ok)),
+            "GPU%" => match &v.gpu_util {
+                Some((t, u)) => (t.clone(), th.bold(th.heat.at(u / 100.0))),
+                None => ("-".into(), th.fg(th.p.faint)),
             },
-            "VRAM" => match p.gpu_mem {
-                Some(m) if m > 0.0 => (fmt_size(m * MIB), th.bold(pal::PURPLE)),
-                _ => ("-".into(), th.fg(pal::FAINT)),
+            "VRAM" => match &v.vram {
+                Some(t) => (t.clone(), th.bold(th.p.vram)),
+                None => ("-".into(), th.fg(th.p.faint)),
             },
             _ => (String::new(), Style::new()),
         };
@@ -241,15 +220,15 @@ fn proc_row(
     let room = (w - cmd_x).max(0);
     let cmd = truncate(&p.cmd, room as usize, th.g.ellipsis);
     if cmd.starts_with('[') {
-        text(buf, cmd_x, y, &cmd, pick(th.fg(pal::FAINT)), room);
+        text(buf, cmd_x, y, &cmd, pick(th.fg(th.p.faint)), room);
         return;
     }
     let (prog, args) = cmd.split_once(' ').unwrap_or((cmd.as_str(), ""));
     let (dir, base) = prog.rsplit_once('/').map(|(d, b)| (format!("{d}/"), b)).unwrap_or((String::new(), prog));
-    let mut cx = text(buf, cmd_x, y, &dir, pick(th.fg(pal::MUTED)), room);
-    cx = text(buf, cx, y, base, pick(th.bold(pal::FG)), room - (cx - cmd_x));
+    let mut cx = text(buf, cmd_x, y, &dir, pick(th.fg(th.p.muted)), room);
+    cx = text(buf, cx, y, base, pick(th.bold(th.p.text)), room - (cx - cmd_x));
     if !args.is_empty() {
-        text(buf, cx, y, &format!(" {args}"), pick(th.fg(pal::FG)), room - (cx - cmd_x));
+        text(buf, cx, y, &format!(" {args}"), pick(th.fg(th.p.text)), room - (cx - cmd_x));
     }
     let _ = width;
 }
@@ -257,15 +236,6 @@ fn proc_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn gpu_lists_compress() {
-        assert_eq!(gpu_list("0,1,2,3,4,5,6,7"), "0-7");
-        assert_eq!(gpu_list("0,2,3,4"), "0,2-4");
-        assert_eq!(gpu_list("3"), "3");
-        assert_eq!(gpu_list("1,0"), "0,1");
-        assert_eq!(gpu_list(""), "");
-    }
 
     #[test]
     fn narrow_terminals_drop_minor_columns() {

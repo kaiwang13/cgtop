@@ -1,12 +1,14 @@
 use anyhow::{Context, Result, anyhow, bail};
+use cgtop::app::AppEvent;
 use cgtop::app::{self, App, Sort};
-use cgtop::config::{EXAMPLE_CONFIG, FileConfig, Settings, config_dir};
-use cgtop::model::Conn;
-use cgtop::spec::{self, HostSpec};
-use cgtop::theme::{ColorMode, Theme, detect_mode};
+use cgtop::data::config::{EXAMPLE_CONFIG, FileConfig, Settings, config_dir};
+use cgtop::data::model::Conn;
+use cgtop::data::spec::{self, HostSpec};
+use cgtop::data::worker::{Sink, Workers};
+use cgtop::data::{collector, demo};
+use cgtop::ui::theme::{ColorMode, Palette, Theme, detect_mode};
 use cgtop::ui::{self, layout::ViewMode};
-use cgtop::worker::{AppEvent, Workers};
-use cgtop::{collector, demo, logf, logx, snapshot, term};
+use cgtop::{logf, logx, snapshot, term};
 use clap::Parser;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -70,6 +72,9 @@ struct Cli {
     /// Colour mode [default: auto]
     #[arg(long, value_parser = ["auto", "truecolor", "256", "16", "none"])]
     color: Option<String>,
+    /// Colour theme preset; any colour can be overridden in [theme] of the config
+    #[arg(long, value_parser = ["dark", "light"])]
+    theme: Option<String>,
     /// ASCII-only glyphs (unusual fonts / terminals)
     #[arg(long)]
     ascii: bool,
@@ -171,7 +176,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         detect_mode(&color)
     };
-    let theme = Theme::new(mode, cli.ascii || fc.ascii.unwrap_or(false));
+    let mut look = fc.theme.clone();
+    if let Some(preset) = &cli.theme {
+        look.preset = Some(preset.clone());
+    }
+    let palette = Palette::from_config(&look).map_err(|e| anyhow!("[theme] in config: {e}"))?;
+    let theme = Theme::with(mode, cli.ascii || fc.ascii.unwrap_or(false), palette, look.bar.clone());
     if !cli.once && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         bail!("needs an interactive terminal (use --once for a one-shot snapshot)");
     }
@@ -182,8 +192,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     logf!("start: {} hosts, interval {}s, view {}", specs.len(), settings.interval, view.name());
     let (tx, rx) = mpsc::channel::<AppEvent>();
-    let workers =
-        if cli.demo.is_some() { demo::spawn(&specs, &settings, &tx) } else { Workers::spawn(&specs, &settings, &tx) };
+    let sink: Sink = {
+        let tx = tx.clone();
+        Arc::new(move |id, ev| tx.send(AppEvent::Host(id, ev)).is_ok())
+    };
+    let workers = if cli.demo.is_some() {
+        demo::spawn(&specs, &settings, &sink)
+    } else {
+        Workers::spawn(&specs, &settings, &sink)
+    };
+    drop(sink);
     let mut app = App::new(specs, settings, theme, view, sort, note);
     if let Some(n) = cli.zoom.filter(|&n| n >= 1) {
         app.sel = (n - 1).min(app.hosts.len().saturating_sub(1));

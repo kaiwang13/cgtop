@@ -7,19 +7,20 @@
 
 use super::card::Ctx;
 use super::draw::{cell, level, text, text_right};
-use crate::model::{HostState, Status};
-use crate::theme::pal;
+use crate::data::model::{HostState, Status};
 use crate::util::{fmt_pct, truncate, truncate_middle};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Modifier, Style};
 
 fn name_style(cx: &Ctx, selected: bool) -> Style {
-    if selected { cx.th.bold(pal::ACCENT).add_modifier(Modifier::REVERSED) } else { cx.th.bold(pal::FG) }
+    let th = cx.th;
+    if selected { cx.th.bold(th.p.accent).add_modifier(Modifier::REVERSED) } else { cx.th.bold(th.p.text) }
 }
 
 /// Per-GPU utilisation strip in at most `max` cells; when GPUs outnumber the
 /// cells, each cell averages a group (and shows ✗ if any GPU in it failed).
 fn strip(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, max: i32) -> i32 {
+    let th = cx.th;
     let gpus = &h.frame.gpus;
     if gpus.is_empty() || max <= 0 {
         return 0;
@@ -28,7 +29,7 @@ fn strip(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, max: i32) ->
     let mut n = 0;
     for group in gpus.chunks(k) {
         if group.iter().any(|g| g.err.is_some()) {
-            cell(buf, x + n, y, cx.th.g.cross, cx.th.bold(pal::RED));
+            cell(buf, x + n, y, cx.th.g.cross, cx.th.bold(th.p.err));
         } else {
             let u = group.iter().map(|g| g.util.unwrap_or(0.0)).sum::<f64>() / group.len() as f64;
             let (gl, gs) = level(cx.th, u / 100.0, &cx.th.heat);
@@ -61,8 +62,8 @@ pub fn tile(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, s
     );
     if !live {
         let (msg, sty) = match st {
-            Status::Connecting(_) => (format!("connecting{}", th.g.ellipsis), th.fg(pal::ACCENT)),
-            _ => (format!("{} {}", th.g.cross, if h.error.is_empty() { "offline" } else { &h.error }), th.fg(pal::RED)),
+            Status::Connecting(_) => (format!("connecting{}", th.g.ellipsis), th.fg(th.p.accent)),
+            _ => (format!("{} {}", th.g.cross, if h.error.is_empty() { "offline" } else { &h.error }), th.fg(th.p.err)),
         };
         text(buf, x, y + 1, &truncate(&msg, w.max(0) as usize, th.g.ellipsis), sty, w);
         return;
@@ -74,12 +75,12 @@ pub fn tile(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, s
     let mem_s = fmt_pct(mem);
     text_right(buf, x + w, y + 1, &mem_s, mem.map(|m| th.bold(th.cool.at(m))).unwrap_or_default());
     if f.gpus.is_empty() {
-        text(buf, x, y + 1, "no GPU", th.fg(pal::FAINT), w - 5);
+        text(buf, x, y + 1, "no GPU", th.fg(th.p.faint), w - 5);
     } else {
         let n = strip(buf, cx, h, x, y + 1, w - 5);
         let idle = h.idle_gpus(cx.s);
         if idle > 0 && n + 3 <= w - 5 {
-            text(buf, x + n + 1, y + 1, &format!("{idle}"), th.bold(pal::GREEN), 2);
+            text(buf, x + n + 1, y + 1, &format!("{idle}"), th.bold(th.p.ok), 2);
         }
     }
 }

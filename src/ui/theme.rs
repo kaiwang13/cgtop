@@ -1,27 +1,177 @@
 //! Palette, gradients, glyphs and terminal colour-capability handling.
 //! Colours are kept as RGB (bars blend them) and converted per terminal mode.
 
-use crate::model::Status;
+use crate::data::config::ThemeConfig;
+use crate::data::model::Status;
 use ratatui::style::{Color, Modifier, Style};
 use std::time::Instant;
 
 pub type Rgb = (u8, u8, u8);
 
-pub mod pal {
-    use super::Rgb;
-    pub const FG: Rgb = (192, 202, 245);
-    pub const MUTED: Rgb = (130, 139, 184);
-    pub const FAINT: Rgb = (86, 95, 137);
-    pub const BORDER: Rgb = (59, 66, 97);
-    pub const ACCENT: Rgb = (122, 162, 247);
-    pub const PURPLE: Rgb = (187, 154, 247);
-    pub const TEAL: Rgb = (115, 218, 202);
-    pub const GREEN: Rgb = (158, 206, 106);
-    pub const YELLOW: Rgb = (224, 175, 104);
-    pub const RED: Rgb = (247, 118, 142);
-    pub const TRACK: Rgb = (45, 50, 74);
-    pub const PANEL: Rgb = (30, 33, 50);
-    pub const INK: Rgb = (22, 22, 30);
+/// Every colour the UI uses, by role.  Renderers never name a colour directly,
+/// so a different look is a different `Palette` (a preset, or `[theme]` overrides
+/// in config.toml) — no code changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palette {
+    /// primary text
+    pub text: Rgb,
+    /// secondary text: units, labels of values
+    pub muted: Rgb,
+    /// tertiary text: placeholders, hints
+    pub faint: Rgb,
+    pub border: Rgb,
+    /// metric labels, selection, title pill
+    pub accent: Rgb,
+    /// up, idle GPU, running process
+    pub ok: Rgb,
+    /// stale, warnings
+    pub warn: Rgb,
+    /// offline, errors
+    pub err: Rgb,
+    /// VRAM figures in the process list
+    pub vram: Rgb,
+    /// empty part of bars
+    pub track: Rgb,
+    /// header / footer / help background
+    pub panel: Rgb,
+    /// text on accent backgrounds
+    pub ink: Rgb,
+    /// gauge gradient for load (CPU, GPU): (position 0‥1, colour)
+    pub load: Vec<(f64, Rgb)>,
+    /// gauge gradient for capacity (MEM, SHM, VRAM)
+    pub capacity: Vec<(f64, Rgb)>,
+    /// one colour per GPU in history charts (cycled)
+    pub series: Vec<Rgb>,
+}
+
+impl Palette {
+    /// Tokyo-Night-like colours for dark terminals (the default).
+    pub fn dark() -> Self {
+        Palette {
+            text: (192, 202, 245),
+            muted: (130, 139, 184),
+            faint: (86, 95, 137),
+            border: (59, 66, 97),
+            accent: (122, 162, 247),
+            ok: (158, 206, 106),
+            warn: (224, 175, 104),
+            err: (247, 118, 142),
+            vram: (187, 154, 247),
+            track: (45, 50, 74),
+            panel: (30, 33, 50),
+            ink: (22, 22, 30),
+            load: vec![
+                (0.0, (115, 218, 202)),
+                (0.45, (158, 206, 106)),
+                (0.75, (224, 175, 104)),
+                (1.0, (247, 118, 142)),
+            ],
+            capacity: vec![(0.0, (122, 162, 247)), (0.6, (187, 154, 247)), (1.0, (247, 118, 142))],
+            series: vec![
+                (122, 162, 247),
+                (158, 206, 106),
+                (255, 158, 100),
+                (187, 154, 247),
+                (125, 207, 255),
+                (224, 175, 104),
+                (247, 118, 142),
+                (115, 218, 202),
+            ],
+        }
+    }
+
+    /// Darker inks for light terminal backgrounds.
+    pub fn light() -> Self {
+        Palette {
+            text: (40, 44, 64),
+            muted: (88, 96, 128),
+            faint: (140, 146, 170),
+            border: (190, 194, 214),
+            accent: (46, 110, 220),
+            ok: (40, 130, 60),
+            warn: (176, 110, 0),
+            err: (196, 40, 72),
+            vram: (120, 70, 200),
+            track: (222, 225, 236),
+            panel: (233, 235, 243),
+            ink: (255, 255, 255),
+            load: vec![(0.0, (20, 140, 130)), (0.45, (70, 150, 40)), (0.75, (200, 130, 0)), (1.0, (200, 40, 70))],
+            capacity: vec![(0.0, (46, 110, 220)), (0.6, (130, 80, 210)), (1.0, (200, 40, 70))],
+            series: vec![
+                (46, 110, 220),
+                (40, 140, 60),
+                (210, 110, 30),
+                (130, 80, 210),
+                (0, 140, 170),
+                (176, 130, 0),
+                (200, 40, 90),
+                (20, 140, 130),
+            ],
+        }
+    }
+
+    pub fn preset(name: &str) -> Option<Self> {
+        match name {
+            "dark" => Some(Self::dark()),
+            "light" => Some(Self::light()),
+            _ => None,
+        }
+    }
+
+    /// Preset plus `[theme]` overrides from the config file.
+    pub fn from_config(t: &ThemeConfig) -> Result<Self, String> {
+        let name = t.preset.as_deref().unwrap_or("dark");
+        let mut p = Self::preset(name).ok_or_else(|| format!("unknown theme preset {name:?} (dark, light)"))?;
+        for (slot, value) in [
+            (&mut p.text, &t.text),
+            (&mut p.muted, &t.muted),
+            (&mut p.faint, &t.faint),
+            (&mut p.border, &t.border),
+            (&mut p.accent, &t.accent),
+            (&mut p.ok, &t.ok),
+            (&mut p.warn, &t.warn),
+            (&mut p.err, &t.err),
+            (&mut p.vram, &t.vram),
+            (&mut p.track, &t.track),
+            (&mut p.panel, &t.panel),
+            (&mut p.ink, &t.ink),
+        ] {
+            if let Some(v) = value {
+                *slot = hex(v)?;
+            }
+        }
+        let stops = |list: &Vec<String>| -> Result<Vec<(f64, Rgb)>, String> {
+            if list.len() < 2 {
+                return Err("a gradient needs at least two colours".into());
+            }
+            let n = (list.len() - 1) as f64;
+            list.iter().enumerate().map(|(i, c)| Ok((i as f64 / n, hex(c)?))).collect()
+        };
+        if let Some(l) = &t.load {
+            p.load = stops(l)?;
+        }
+        if let Some(c) = &t.capacity {
+            p.capacity = stops(c)?;
+        }
+        if let Some(s) = &t.series {
+            p.series = s.iter().map(|c| hex(c)).collect::<Result<_, _>>()?;
+            if p.series.is_empty() {
+                return Err("series needs at least one colour".into());
+            }
+        }
+        Ok(p)
+    }
+}
+
+/// `"#7aa2f7"` / `"7aa2f7"` → (122, 162, 247).
+pub fn hex(s: &str) -> Result<Rgb, String> {
+    let h = s.trim().trim_start_matches('#');
+    let bad = || format!("bad colour {s:?} (expected #rrggbb)");
+    if h.len() != 6 || !h.is_ascii() {
+        return Err(bad());
+    }
+    let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).map_err(|_| bad());
+    Ok((c(0)?, c(2)?, c(4)?))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,26 +385,14 @@ const ASCII: Glyphs = Glyphs {
     arrows: "arrows",
 };
 
-/// Distinct line colours for per-GPU series (cycled beyond eight), as in nvtop's legend.
-pub const SERIES: [Rgb; 8] = [
-    (122, 162, 247),
-    (158, 206, 106),
-    (255, 158, 100),
-    (187, 154, 247),
-    (125, 207, 255),
-    (224, 175, 104),
-    (247, 118, 142),
-    (115, 218, 202),
-];
-
-pub fn series(i: usize) -> Rgb {
-    SERIES[i % SERIES.len()]
-}
-
 /// Single-row glyphs stop at 3/4 height like the bars, so rows never merge.
 pub const ROW_LEVELS: f64 = 6.0;
 
 pub struct Theme {
+    /// colours by role
+    pub p: Palette,
+    /// glyph of bar cells (and of their empty track in colour modes)
+    pub bar: String,
     pub mode: ColorMode,
     pub ascii: bool,
     pub g: &'static Glyphs,
@@ -264,28 +402,43 @@ pub struct Theme {
     pub cool: Gradient,
     /// blend the last bar cell (sub-cell precision) — needs ≥256 colours
     pub blend: bool,
-    pub bar_empty: &'static str,
+    pub bar_empty: String,
     started: Instant,
 }
 
 impl Theme {
+    /// Default look: the `dark` palette and the built-in glyphs.
     pub fn new(mode: ColorMode, ascii: bool) -> Self {
+        Self::with(mode, ascii, Palette::dark(), None)
+    }
+
+    pub fn with(mode: ColorMode, ascii: bool, p: Palette, bar: Option<String>) -> Self {
+        let g: &'static Glyphs = if ascii { &ASCII } else { &UNICODE };
+        let bar = bar.filter(|b| crate::util::width(b) == 1).unwrap_or_else(|| g.bar.to_string());
+        let bar_empty = if ascii {
+            ".".to_string()
+        } else if mode == ColorMode::Mono {
+            "·".to_string()
+        } else {
+            bar.clone()
+        };
         Theme {
             mode,
             ascii,
-            g: if ascii { &ASCII } else { &UNICODE },
-            heat: Gradient::new(&[(0.0, pal::TEAL), (0.45, pal::GREEN), (0.75, pal::YELLOW), (1.0, pal::RED)]),
-            cool: Gradient::new(&[(0.0, pal::ACCENT), (0.6, pal::PURPLE), (1.0, pal::RED)]),
+            g,
+            heat: Gradient::new(&p.load),
+            cool: Gradient::new(&p.capacity),
             blend: !ascii && matches!(mode, ColorMode::True | ColorMode::C256),
-            bar_empty: if ascii {
-                "."
-            } else if mode == ColorMode::Mono {
-                "·"
-            } else {
-                "▆"
-            },
+            bar,
+            bar_empty,
+            p,
             started: Instant::now(),
         }
+    }
+
+    /// Colour of the i-th GPU in history charts.
+    pub fn series(&self, i: usize) -> Rgb {
+        self.p.series[i % self.p.series.len().max(1)]
     }
 
     pub fn c(&self, rgb: Rgb) -> Color {
@@ -307,7 +460,7 @@ impl Theme {
 
     /// Panel background (header/footer/help) — only where it renders well.
     pub fn panel(&self) -> Option<Color> {
-        matches!(self.mode, ColorMode::True | ColorMode::C256).then(|| self.c(pal::PANEL))
+        matches!(self.mode, ColorMode::True | ColorMode::C256).then(|| self.c(self.p.panel))
     }
 
     pub fn on_panel(&self, st: Style) -> Style {
@@ -319,10 +472,10 @@ impl Theme {
 
     pub fn status_rgb(&self, st: Status) -> Rgb {
         match st {
-            Status::Up => pal::GREEN,
-            Status::Stale(_) => pal::YELLOW,
-            Status::Connecting(_) => pal::ACCENT,
-            Status::Down(_) => pal::RED,
+            Status::Up => self.p.ok,
+            Status::Stale(_) => self.p.warn,
+            Status::Connecting(_) => self.p.accent,
+            Status::Down(_) => self.p.err,
         }
     }
 
@@ -340,10 +493,10 @@ impl Theme {
 
     pub fn temp_style(&self, t: Option<f64>) -> Style {
         match t {
-            None => self.fg(pal::FAINT),
-            Some(t) if t >= 85.0 => self.bold(pal::RED),
-            Some(t) if t >= 75.0 => self.fg(pal::YELLOW),
-            Some(_) => self.fg(pal::MUTED),
+            None => self.fg(self.p.faint),
+            Some(t) if t >= 85.0 => self.bold(self.p.err),
+            Some(t) if t >= 75.0 => self.fg(self.p.warn),
+            Some(_) => self.fg(self.p.muted),
         }
     }
 }
@@ -353,12 +506,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn palettes_and_overrides() {
+        assert_eq!(hex("#7aa2f7"), Ok((122, 162, 247)));
+        assert!(hex("#12345").is_err() && hex("zzzzzz").is_err());
+        let t = ThemeConfig {
+            preset: Some("light".into()),
+            accent: Some("#ff0000".into()),
+            load: Some(vec!["#000000".into(), "#ffffff".into()]),
+            ..Default::default()
+        };
+        let p = Palette::from_config(&t).unwrap();
+        assert_eq!((p.accent, p.ok), ((255, 0, 0), Palette::light().ok));
+        assert_eq!(p.load, vec![(0.0, (0, 0, 0)), (1.0, (255, 255, 255))]);
+        assert!(Palette::from_config(&ThemeConfig { preset: Some("neon".into()), ..Default::default() }).is_err());
+        let th = Theme::with(ColorMode::True, false, Palette::dark(), Some("█".into()));
+        assert_eq!((th.bar.as_str(), th.bar_empty.as_str()), ("█", "█"));
+    }
+
+    #[test]
     fn colour_mapping() {
         assert_eq!(rgb256((0, 0, 0)), 16);
         assert_eq!(rgb256((255, 255, 255)), 231);
-        assert_eq!(rgb16(pal::GREEN), Color::LightGreen);
-        assert_eq!(rgb16(pal::RED), Color::LightRed);
-        assert_eq!(rgb16(pal::YELLOW), Color::LightYellow);
+        let p = Palette::dark();
+        assert_eq!(rgb16(p.ok), Color::LightGreen);
+        assert_eq!(rgb16(p.err), Color::LightRed);
+        assert_eq!(rgb16(p.warn), Color::LightYellow);
         let g = Gradient::new(&[(0.0, (0, 0, 0)), (1.0, (200, 100, 0))]);
         assert_eq!(g.at(0.0), (0, 0, 0));
         assert_eq!(g.at(1.0), (200, 100, 0));

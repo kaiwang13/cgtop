@@ -1,14 +1,14 @@
 //! `--demo N`: realistic simulated hosts, delivered through the same event
 //! channel as real workers — try the UI anywhere, take screenshots, test layouts.
 
-use crate::config::Settings;
-use crate::protocol::{Frame, GpuStat, Hello, Proc, ProcList};
-use crate::spec::HostSpec;
+use crate::data::config::Settings;
+use crate::data::protocol::{Frame, GpuStat, Hello, Proc, ProcList};
+use crate::data::spec::HostSpec;
+use crate::data::worker::{Ctl, HostEvent, Sink, Worker, Workers};
 use crate::util::{GIB, Rng};
-use crate::worker::{AppEvent, Ctl, HostEvent, Worker, Workers};
 use std::sync::Arc;
 use std::sync::atomic::AtomicI32;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 const GPUS: [(&str, f64, f64); 4] = [
@@ -211,24 +211,24 @@ impl Sim {
 }
 
 /// Start one simulator thread per host.
-pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, tx: &Sender<AppEvent>) -> Workers {
+pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, sink: &Sink) -> Workers {
     Workers(
         specs
             .iter()
             .enumerate()
             .map(|(id, spec)| {
                 let (ctl, rx) = mpsc::channel();
-                let (tx, name, iv) = (tx.clone(), spec.name.clone(), settings.interval());
+                let (sink, name, iv) = (sink.clone(), spec.name.clone(), settings.interval());
                 let addr = spec.addr.clone();
                 let join = std::thread::Builder::new()
                     .name(format!("ct-demo-{id}"))
                     .spawn(move || {
                         let mut sim = Sim::new(id);
-                        let send = |ev| tx.send(AppEvent::Host(id, ev)).is_ok();
+                        let send = |ev| sink(id, ev);
                         if sim.down {
                             loop {
                                 let error = format!("ssh: connect to host {addr} port 22: Connection timed out");
-                                let error = crate::worker::summarize_error(&[error], Some(255), None, &addr);
+                                let error = crate::data::worker::summarize_error(&[error], Some(255), None, &addr);
                                 if !send(HostEvent::Down { error, retry_in: Duration::from_secs(15) }) {
                                     return;
                                 }
@@ -247,7 +247,7 @@ pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, tx: &Sender<AppEvent>
                             _ => {}
                         }
                         let _ = send(HostEvent::Hello(sim.hello(&name)));
-                        for _ in 0..crate::model::HIST / 2 {
+                        for _ in 0..crate::data::model::HIST / 2 {
                             if !send(HostEvent::Data(Box::new(sim.frame()))) {
                                 return;
                             }

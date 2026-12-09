@@ -23,3 +23,12 @@ ascii = false             # ASCII-only glyphs for unusual fonts
 
 idle_gpu_util = 10.0      # a GPU is "idle" below this utilisation (%)
 idle_gpu_mem = 5.0        # … and below this VRAM use (% of total)
+
+# Look: a preset plus any colour overrides ("#rrggbb").  Nothing else to change.
+[theme]
+preset = "dark"           # dark | light
+# bar = "█"               # glyph for bar cells (default "▆")
+# accent = "#7aa2f7"      # also: text muted faint border ok warn err vram track panel ink
+# load = ["#73daca", "#9ece6a", "#e0af68", "#f7768e"]   # CPU/GPU gauges, low → high
+# capacity = ["#7aa2f7", "#bb9af7", "#f7768e"]          # MEM/SHM/VRAM gauges
+# series = ["#7aa2f7", "#9ece6a", "#ff9e64", "#bb9af7"] # per-GPU curves

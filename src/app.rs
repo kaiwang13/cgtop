@@ -1,12 +1,13 @@
 //! Application state, key handling and the interactive event loop.
 
-use crate::config::Settings;
-use crate::model::{Conn, HostState};
-use crate::spec::HostSpec;
+use crate::data::config::Settings;
+use crate::data::model::{Conn, HostState};
+use crate::data::spec::HostSpec;
+use crate::data::view;
+use crate::data::worker::{HostEvent, Workers};
 use crate::term::Tui;
-use crate::theme::Theme;
+use crate::ui::theme::Theme;
 use crate::ui::{self, layout::Level, layout::ViewMode};
-use crate::worker::{AppEvent, Workers};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -44,34 +45,7 @@ impl Sort {
     }
 }
 
-/// Process-list sort keys (largest first; PID ascending).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProcSort {
-    Cpu,
-    Mem,
-    Gpu,
-    Vram,
-    Pid,
-}
-
-impl ProcSort {
-    pub const ALL: [ProcSort; 5] = [ProcSort::Cpu, ProcSort::Mem, ProcSort::Gpu, ProcSort::Vram, ProcSort::Pid];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ProcSort::Cpu => "cpu",
-            ProcSort::Mem => "mem",
-            ProcSort::Gpu => "gpu",
-            ProcSort::Vram => "vram",
-            ProcSort::Pid => "pid",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|x| *x == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
-    }
-}
+pub use crate::data::view::ProcSort;
 
 /// The htop-like process list of one server.
 #[derive(Clone, Debug)]
@@ -86,6 +60,14 @@ pub struct ProcView {
     /// visible rows (set by the renderer; PgUp/PgDn step)
     pub page: usize,
     pub opened: Instant,
+}
+
+/// Everything the interactive loop reacts to.
+#[derive(Debug)]
+pub enum AppEvent {
+    Host(usize, HostEvent),
+    Input(Event),
+    Signal(i32),
 }
 
 /// Navigation geometry of the last drawn layout.
@@ -254,22 +236,7 @@ impl App {
 
     /// Row order (indices into the host's process list) for a sort key.
     pub fn sorted_procs(&self, host: usize, sort: ProcSort) -> Vec<usize> {
-        let Some(list) = self.hosts.get(host).and_then(|h| h.procs.as_ref()) else {
-            return Vec::new();
-        };
-        let p = &list.procs;
-        let key = |i: usize| -> f64 {
-            match sort {
-                ProcSort::Cpu => p[i].cpu,
-                ProcSort::Mem => p[i].rss,
-                ProcSort::Gpu => p[i].gpu_util.unwrap_or(-1.0),
-                ProcSort::Vram => p[i].gpu_mem.unwrap_or(-1.0),
-                ProcSort::Pid => -(p[i].pid as f64),
-            }
-        };
-        let mut idx: Vec<usize> = (0..p.len()).collect();
-        idx.sort_by(|&a, &b| key(b).total_cmp(&key(a)).then(p[a].pid.cmp(&p[b].pid)));
-        idx
+        self.hosts.get(host).and_then(|h| h.procs.as_ref()).map(|l| view::sort_procs(l, sort)).unwrap_or_default()
     }
 
     fn proc_key(&mut self, code: KeyCode, now: Instant) {

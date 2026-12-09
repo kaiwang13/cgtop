@@ -8,11 +8,11 @@
 //!   SIGTERM is escalated to SIGKILL after 3 s (stopped / wedged processes);
 //! * the collector's stdin is held open; closing it makes the remote side exit.
 
-use crate::collector;
-use crate::config::Settings;
+use crate::data::collector;
+use crate::data::config::Settings;
+use crate::data::protocol::{self, Hello, Msg};
+use crate::data::spec::HostSpec;
 use crate::logf;
-use crate::protocol::{self, Hello, Msg};
-use crate::spec::HostSpec;
 use crate::util::Rng;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -34,12 +34,10 @@ pub enum HostEvent {
     Procs(Box<protocol::ProcList>),
 }
 
-#[derive(Debug)]
-pub enum AppEvent {
-    Host(usize, HostEvent),
-    Input(ratatui::crossterm::event::Event),
-    Signal(i32),
-}
+/// Where workers report.  Returns `false` once nobody listens any more (the
+/// worker then shuts down).  The app decides how events travel (a channel, a
+/// test vector…), so the data layer needs no UI or terminal types.
+pub type Sink = Arc<dyn Fn(usize, HostEvent) -> bool + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ctl {
@@ -66,7 +64,7 @@ const BACKOFF: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 15.0, 30.0];
 const SLOW_LOGIN_GRACE: u64 = 180;
 
 impl Workers {
-    pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, tx: &Sender<AppEvent>) -> Workers {
+    pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, sink: &Sink) -> Workers {
         let boot: Arc<[u8]> = collector::bootstrap(settings.interval, settings.force_sh).into();
         Workers(
             specs
@@ -75,11 +73,11 @@ impl Workers {
                 .map(|(id, spec)| {
                     let (ctl, ctl_rx) = mpsc::channel();
                     let pid = Arc::new(AtomicI32::new(0));
-                    let (spec, settings, tx, pid2, boot) =
-                        (spec.clone(), settings.clone(), tx.clone(), pid.clone(), boot.clone());
+                    let (spec, settings, sink, pid2, boot) =
+                        (spec.clone(), settings.clone(), sink.clone(), pid.clone(), boot.clone());
                     let join = thread::Builder::new()
                         .name(format!("ct-host-{id}"))
-                        .spawn(move || supervise(id, &spec, &settings, &tx, &ctl_rx, &pid2, &boot))
+                        .spawn(move || supervise(id, &spec, &settings, &sink, &ctl_rx, &pid2, &boot))
                         .ok();
                     Worker { ctl, pid, join }
                 })
@@ -167,20 +165,12 @@ struct Outcome {
     shutdown: bool,
 }
 
-fn supervise(
-    id: usize,
-    spec: &HostSpec,
-    s: &Settings,
-    tx: &Sender<AppEvent>,
-    ctl: &Receiver<Ctl>,
-    pid: &AtomicI32,
-    boot: &[u8],
-) {
+fn supervise(id: usize, spec: &HostSpec, s: &Settings, sink: &Sink, ctl: &Receiver<Ctl>, pid: &AtomicI32, boot: &[u8]) {
     let mut fails: usize = 0;
     let mut procs_on = false; // survives reconnects
     let mut rng = Rng::new(Rng::seeded().next_u64() ^ id as u64);
     loop {
-        let out = panic::catch_unwind(AssertUnwindSafe(|| session(id, spec, s, tx, ctl, pid, boot, &mut procs_on)))
+        let out = panic::catch_unwind(AssertUnwindSafe(|| session(id, spec, s, sink, ctl, pid, boot, &mut procs_on)))
             .unwrap_or_else(|p| {
                 let msg = p
                     .downcast_ref::<String>()
@@ -206,7 +196,7 @@ fn supervise(
         fails = if out.healthy { 1 } else { fails + 1 };
         let delay = Duration::from_secs_f64(BACKOFF[fails.min(BACKOFF.len()) - 1] * rng.range(0.85, 1.15));
         logf!("{}: down: {} (retry in {:.1}s)", spec.name, out.error, delay.as_secs_f64());
-        if tx.send(AppEvent::Host(id, HostEvent::Down { error: out.error, retry_in: delay })).is_err() {
+        if !sink(id, HostEvent::Down { error: out.error, retry_in: delay }) {
             break;
         }
         let until = Instant::now() + delay;
@@ -236,14 +226,14 @@ fn session(
     id: usize,
     spec: &HostSpec,
     s: &Settings,
-    tx: &Sender<AppEvent>,
+    sink: &Sink,
     ctl: &Receiver<Ctl>,
     pid: &AtomicI32,
     boot: &[u8],
     procs_on: &mut bool,
 ) -> Outcome {
     let failed = |error: String| Outcome { error, healthy: false, user_reconnect: false, shutdown: false };
-    if tx.send(AppEvent::Host(id, HostEvent::Connecting)).is_err() {
+    if !sink(id, HostEvent::Connecting) {
         return Outcome { shutdown: true, ..failed(String::new()) };
     }
     let started = Instant::now();
@@ -348,17 +338,17 @@ fn session(
         match lrx.recv_timeout(Duration::from_millis(200)) {
             Ok(Some(line)) => match protocol::parse_line(&line) {
                 Some(Msg::Hello(h)) => {
-                    let _ = tx.send(AppEvent::Host(id, HostEvent::Hello(h)));
+                    let _ = sink(id, HostEvent::Hello(h));
                 }
                 Some(Msg::Procs(p)) => {
-                    let _ = tx.send(AppEvent::Host(id, HostEvent::Procs(p)));
+                    let _ = sink(id, HostEvent::Procs(p));
                 }
                 Some(Msg::Data(d)) => {
                     if last_data.is_none() {
                         logf!("{}: up after {:.2}s", spec.name, started.elapsed().as_secs_f64());
                     }
                     last_data = Some(Instant::now());
-                    if tx.send(AppEvent::Host(id, HostEvent::Data(d))).is_err() {
+                    if !sink(id, HostEvent::Data(d)) {
                         shutdown = true;
                         signal_group(child_pid, libc::SIGTERM);
                         break;
@@ -492,13 +482,13 @@ mod tests {
 
     #[test]
     fn ssh_command_is_hardened() {
-        let spec = crate::spec::parse("u@h:2200").unwrap();
+        let spec = crate::data::spec::parse("u@h:2200").unwrap();
         let a = argv(&spec, &Settings::default());
         assert_eq!(a[0], "ssh");
         for must in ["BatchMode=yes", "ClearAllForwardings=yes", "ServerAliveInterval=15"] {
             assert!(a.iter().any(|x| x == must), "{must}");
         }
         assert_eq!(&a[a.len() - 2..], ["h", "sh -s"]);
-        assert_eq!(argv(&crate::spec::parse("local").unwrap(), &Settings::default()), ["sh", "-s"]);
+        assert_eq!(argv(&crate::data::spec::parse("local").unwrap(), &Settings::default()), ["sh", "-s"]);
     }
 }

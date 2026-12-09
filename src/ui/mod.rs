@@ -6,10 +6,10 @@ pub mod draw;
 pub mod layout;
 pub mod procs;
 pub mod rows;
+pub mod theme;
 pub mod tiles;
 
 use crate::app::{App, Nav};
-use crate::theme::pal;
 use card::Ctx;
 use layout::Level;
 use ratatui::buffer::Buffer;
@@ -34,7 +34,14 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let (w, h) = (area.width as i32, area.height as i32);
     if w < 32 || h < 6 {
         let msg = format!("cgtop: window too small ({w}x{h})");
-        draw::text(buf, 0, 0, &crate::util::truncate(&msg, w.max(0) as usize, "…"), app.theme.bold(pal::YELLOW), w);
+        draw::text(
+            buf,
+            0,
+            0,
+            &crate::util::truncate(&msg, w.max(0) as usize, "…"),
+            app.theme.bold(app.theme.p.warn),
+            w,
+        );
         return;
     }
     let bh = h - 2;
@@ -82,7 +89,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let mut body = Buffer::empty(Rect::new(area.x, area.y + 1, area.width, bh as u16));
     let mut failed = false;
     if order.is_empty() {
-        draw::text(&mut body, 2, 2, "no hosts", app.theme.fg(pal::MUTED), w);
+        draw::text(&mut body, 2, 2, "no hosts", app.theme.fg(app.theme.p.muted), w);
     } else if app.procs.is_some() {
         failed |= guarded(|| procs::render(&mut body, &cx, app, w, bh));
         note = procs_note.unwrap_or_default();
@@ -102,7 +109,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
             rows::header(&mut body, &cx, &fmt, hd.x, 1, hd.w);
             if hd.x > 0 {
                 for yy in 1..1 + bh {
-                    draw::cell(&mut body, hd.x - 2, yy, app.theme.g.vsep, app.theme.fg(pal::BORDER));
+                    draw::cell(&mut body, hd.x - 2, yy, app.theme.g.vsep, app.theme.fg(app.theme.p.border));
                 }
             }
         }
@@ -125,7 +132,14 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
             });
             if !ok {
                 failed = true;
-                draw::text(&mut body, q.x + 1, y.max(1), "render error (see --log)", app.theme.fg(pal::RED), q.w - 2);
+                draw::text(
+                    &mut body,
+                    q.x + 1,
+                    y.max(1),
+                    "render error (see --log)",
+                    app.theme.fg(app.theme.p.err),
+                    q.w - 2,
+                );
             }
         }
     }

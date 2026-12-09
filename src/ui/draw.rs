@@ -1,7 +1,7 @@
 //! Drawing primitives on a ratatui `Buffer`.  All coordinates are `i32` and every
 //! write is clipped to the buffer, so layout math can never underflow or panic.
 
-use crate::theme::{Gradient, ROW_LEVELS, Rgb, Theme, pal};
+use crate::ui::theme::{Gradient, ROW_LEVELS, Rgb, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 use std::collections::VecDeque;
@@ -89,17 +89,17 @@ pub fn bar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, frac: Option<f6
     let f = frac.filter(|f| f.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0) * w as f64;
     let (full, part) = if th.blend { (f.floor() as i32, f - f.floor()) } else { (f.round() as i32, 0.0) };
     let last = (w - 1).max(1) as f64;
-    let track = th.fg(pal::TRACK);
+    let track = th.fg(th.p.track);
     for i in 0..w {
         let pos = grad.at(i as f64 / last);
         if i < full {
-            cell(buf, x + i, y, th.g.bar, th.fg(pos));
+            cell(buf, x + i, y, &th.bar, th.fg(pos));
         } else if i == full && part >= 0.12 {
             let mix = |a: u8, t: u8| (t as f64 + (a as f64 - t as f64) * part) as u8;
-            let c = (mix(pos.0, pal::TRACK.0), mix(pos.1, pal::TRACK.1), mix(pos.2, pal::TRACK.2));
-            cell(buf, x + i, y, th.g.bar, th.fg(c));
+            let c = (mix(pos.0, th.p.track.0), mix(pos.1, th.p.track.1), mix(pos.2, th.p.track.2));
+            cell(buf, x + i, y, &th.bar, th.fg(c));
         } else {
-            cell(buf, x + i, y, th.bar_empty, track);
+            cell(buf, x + i, y, &th.bar_empty, track);
         }
     }
 }
@@ -108,7 +108,7 @@ pub fn bar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, frac: Option<f6
 pub fn level(th: &Theme, frac: f64, grad: &Gradient) -> (&'static str, Style) {
     let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
     let lvl = (f * ROW_LEVELS).round() as usize;
-    if lvl == 0 { (th.g.spark[1], th.fg(pal::BORDER)) } else { (th.g.spark[lvl], th.fg(grad.at(f))) }
+    if lvl == 0 { (th.g.spark[1], th.fg(th.p.border)) } else { (th.g.spark[lvl], th.fg(grad.at(f))) }
 }
 
 /// Newest sample on the right.
@@ -130,7 +130,7 @@ pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals:
     if w <= 0 || h <= 0 {
         return;
     }
-    fill(buf, x, y + h - 1, w, 1, th.g.spark[1], th.fg(pal::BORDER));
+    fill(buf, x, y + h - 1, w, 1, th.g.spark[1], th.fg(th.p.border));
     let n = vals.len().min(w as usize);
     let pad = w - n as i32;
     for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
@@ -192,7 +192,7 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
     let n = vals.len().min(w as usize);
     let pad = w - n as i32;
     for i in 0..pad {
-        cell(buf, x + i, y, th.g.spark[1], th.fg(pal::TRACK));
+        cell(buf, x + i, y, th.g.spark[1], th.fg(th.p.track));
     }
     for (i, v) in vals[vals.len() - n..].iter().enumerate() {
         let (g, st) = level(th, *v as f64 / 100.0, grad);
@@ -250,7 +250,7 @@ pub fn line_chart(
     }
     // faint axis along the bottom, then the curves
     for cx in 0..cw {
-        cell(buf, x + cx as i32, y + h - 1, "\u{28C0}", th.fg(pal::TRACK));
+        cell(buf, x + cx as i32, y + h - 1, "\u{28C0}", th.fg(th.p.track));
     }
     let mut tmp = [0u8; 4];
     for (c, &b) in bits.iter().enumerate() {
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn braille_chart_draws_dots() {
-        use crate::theme::{ColorMode, Theme};
+        use crate::ui::theme::{ColorMode, Theme};
         use ratatui::layout::Rect;
         let th = Theme::new(ColorMode::True, false);
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));

@@ -7,8 +7,8 @@ use crate::util::base64;
 
 /// Python 2.7/3.x collector: /proc, statvfs(/dev/shm), NVML via ctypes,
 /// nvidia-smi and amdgpu sysfs fallbacks.  Exits as soon as its stdin closes.
-pub const COLLECTOR_PY: &str = include_str!("../assets/collector.py");
-const BOOTSTRAP_SH: &str = include_str!("../assets/bootstrap.sh");
+pub const COLLECTOR_PY: &str = include_str!("../../assets/collector.py");
+const BOOTSTRAP_SH: &str = include_str!("../../assets/bootstrap.sh");
 
 pub fn bootstrap(interval: f64, force_sh: bool) -> Vec<u8> {
     BOOTSTRAP_SH

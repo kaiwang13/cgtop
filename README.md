@@ -99,6 +99,26 @@ Servers are taken from the first of these that is set:
 The entry syntax is `[name =] [user@]host[:port] [extra ssh args]`. `local` watches
 this machine without SSH. Hosts given by IP are titled with their real hostname.
 
+## Customising the look
+
+The look is pure configuration. Pick a preset with `--theme dark|light` or in
+`config.toml`, and override any colour or the bar glyph there. All of these are
+optional:
+
+```toml
+[theme]
+preset = "light"                        # dark (default) | light
+bar = "█"                               # glyph of bar cells (default "▆")
+accent = "#ff9e64"                      # text muted faint border accent ok warn err vram track panel ink
+load = ["#2ac3de", "#ff007c"]           # CPU/GPU gauge gradient, low → high (2+ colours)
+capacity = ["#9d7cd8", "#ff9e64"]       # MEM/SHM/VRAM gauge gradient
+series = ["#7aa2f7", "#9ece6a"]         # per-GPU curve colours (cycled)
+```
+
+Every colour on screen comes from one of these roles, so a new house style is
+either a config file or a new preset in `src/ui/theme.rs`. Neither touches data
+collection or interpretation.
+
 ## Reading the screen
 
 | element | meaning |
@@ -196,13 +216,27 @@ cargo clippy --all-targets -- -D warnings
 MAINTAINER="Name <email>" packaging/build-release.sh   # dist/: tarball, .deb, SHA256SUMS
 ```
 
-| path | role |
-|---|---|
-| `src/worker.rs` | SSH sessions, reconnect, watchdog, process-list lease |
-| `src/protocol.rs` | wire format |
-| `assets/collector.py`, `assets/bootstrap.sh` | remote side (keep Python 2.7-compatible) |
-| `src/ui/layout.rs` | the density ladder (the one-screen guarantee) |
-| `src/ui/card.rs`, `src/ui/procs.rs`, … | rendering |
+### Architecture: data and presentation are separate
+
+```
+ data (what is true)                         presentation (how it looks)
+ ──────────────────────────────────────      ─────────────────────────────────────
+ src/data/spec, config    what to watch      src/ui/theme    Palette (roles → colours),
+ src/data/worker, demo    sessions, leases                   presets, glyphs, gradients
+ src/data/protocol        wire format        src/ui/layout   density ladder (geometry)
+ src/data/model           host state,        src/ui/draw     bars, sparklines, charts
+                          history            src/ui/card, rows, tiles, procs, chrome
+ src/data/view   ───────► display-ready facts: texts, fractions, idle/status,
+                          cluster totals, process cells & ordering
+ assets/collector.py, bootstrap.sh  remote side (keep Python 2.7-compatible)
+ src/app.rs   interaction state (selection, views, process list) + event loop
+```
+
+The UI depends on `data::view` and `data::model`, and nothing in `src/data/`
+depends on the UI. To change the style, edit a preset or the `[theme]` config
+(colours) or the renderers (arrangement); data code stays untouched. To check a
+restyle, render every view to ANSI files and compare or `cat` them:
+`CGTOP_SNAPSHOTS=/tmp/snaps cargo test --release --test render -- --ignored`.
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and packaging.
 

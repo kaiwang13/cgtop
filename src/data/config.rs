@@ -19,6 +19,7 @@ pub struct FileConfig {
     pub ascii: Option<bool>,
     pub idle_gpu_util: Option<f64>,
     pub idle_gpu_mem: Option<f64>,
+    pub theme: ThemeConfig,
 }
 
 impl FileConfig {
@@ -28,11 +29,40 @@ impl FileConfig {
     }
 }
 
+/// `[theme]` in config.toml: a preset plus optional colour overrides (`"#rrggbb"`).
+/// Kept as plain strings here; the UI turns it into a palette.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeConfig {
+    /// "dark" (default) or "light"
+    pub preset: Option<String>,
+    /// glyph used for bar cells, e.g. "█" or "■"
+    pub bar: Option<String>,
+    pub text: Option<String>,
+    pub muted: Option<String>,
+    pub faint: Option<String>,
+    pub border: Option<String>,
+    pub accent: Option<String>,
+    pub ok: Option<String>,
+    pub warn: Option<String>,
+    pub err: Option<String>,
+    pub vram: Option<String>,
+    pub track: Option<String>,
+    pub panel: Option<String>,
+    pub ink: Option<String>,
+    /// gauge gradient for load, low → high
+    pub load: Option<Vec<String>>,
+    /// gauge gradient for capacity, low → high
+    pub capacity: Option<Vec<String>>,
+    /// per-GPU curve colours
+    pub series: Option<Vec<String>>,
+}
+
 pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::spec::home().join(".config"))
+        .unwrap_or_else(|| crate::data::spec::home().join(".config"))
         .join("cgtop")
 }
 
@@ -80,7 +110,7 @@ impl Settings {
     }
 }
 
-pub const EXAMPLE_CONFIG: &str = r#"# cgtop configuration — save as ~/.config/cgtop/config.toml
+pub const EXAMPLE_CONFIG: &str = r##"# cgtop configuration — save as ~/.config/cgtop/config.toml
 # Every key is optional; command-line flags override these values.
 
 # Servers to watch.  Syntax per entry:  [name =] [user@]host[:port] [extra ssh args]
@@ -105,7 +135,16 @@ ascii = false             # ASCII-only glyphs for unusual fonts
 
 idle_gpu_util = 10.0      # a GPU is "idle" below this utilisation (%)
 idle_gpu_mem = 5.0        # … and below this VRAM use (% of total)
-"#;
+
+# Look: a preset plus any colour overrides ("#rrggbb").  Nothing else to change.
+[theme]
+preset = "dark"           # dark | light
+# bar = "█"               # glyph for bar cells (default "▆")
+# accent = "#7aa2f7"      # also: text muted faint border ok warn err vram track panel ink
+# load = ["#73daca", "#9ece6a", "#e0af68", "#f7768e"]   # CPU/GPU gauges, low → high
+# capacity = ["#7aa2f7", "#bb9af7", "#f7768e"]          # MEM/SHM/VRAM gauges
+# series = ["#7aa2f7", "#9ece6a", "#ff9e64", "#bb9af7"] # per-GPU curves
+"##;
 
 #[cfg(test)]
 mod tests {

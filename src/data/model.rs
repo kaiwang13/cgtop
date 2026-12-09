@@ -1,9 +1,9 @@
 //! What the UI knows about each host.
 
-use crate::config::Settings;
-use crate::protocol::{Frame, Hello};
-use crate::spec::HostSpec;
-use crate::worker::HostEvent;
+use crate::data::config::Settings;
+use crate::data::protocol::{Frame, Hello};
+use crate::data::spec::HostSpec;
+use crate::data::worker::HostEvent;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,7 @@ pub struct HostState {
     /// Data frames recorded so far (aligns history buckets).
     pub samples: u64,
     /// Latest process list (only while someone looks at it).
-    pub procs: Option<crate::protocol::ProcList>,
+    pub procs: Option<crate::data::protocol::ProcList>,
     pub procs_at: Option<Instant>,
 }
 
@@ -187,12 +187,12 @@ impl HostState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::GpuStat;
+    use crate::data::protocol::GpuStat;
 
     #[test]
     fn lifecycle_and_titles() {
         let t0 = Instant::now();
-        let mut h = HostState::new(crate::spec::parse("10.0.0.12").unwrap(), t0);
+        let mut h = HostState::new(crate::data::spec::parse("10.0.0.12").unwrap(), t0);
         assert!(matches!(h.status(t0, Duration::from_secs(5)), Status::Connecting(_)));
         h.apply(HostEvent::Hello(Hello { host: "gpu02.lab".into(), ncpu: 192, ..Default::default() }), t0, false);
         let f = Frame {

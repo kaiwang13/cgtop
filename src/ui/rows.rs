@@ -3,8 +3,7 @@
 
 use super::card::Ctx;
 use super::draw::{bar, cell, level, text};
-use crate::model::{HostState, Status};
-use crate::theme::pal;
+use crate::data::model::{HostState, Status};
 use crate::util::{fmt_pair, fmt_pct, truncate, truncate_middle, width};
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
@@ -83,7 +82,7 @@ pub fn fmt_for(w: i32, maxg: usize, name_w: usize) -> RowFmt {
 
 pub fn header(buf: &mut Buffer, cx: &Ctx, f: &RowFmt, x: i32, y: i32, w: i32) {
     let th = cx.th;
-    let hs = th.bold(pal::FAINT);
+    let hs = th.bold(th.p.faint);
     let [c_cpu, c_mem, c_shm, c_gpu, c_vram] = f.cols();
     text(buf, x + 3, y, "HOST", hs, f.nw);
     text(buf, x + c_cpu, y, "CPU", hs, w - c_cpu);
@@ -102,17 +101,17 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
     let th = cx.th;
     let st = h.status(cx.now, cx.s.stale_after());
     if selected {
-        cell(buf, x, y, th.g.sel, th.bold(pal::ACCENT));
+        cell(buf, x, y, th.g.sel, th.bold(th.p.accent));
     }
     text(buf, x + 1, y, th.status_icon(st), th.bold(th.status_rgb(st)), 1);
     let name = h.titles().0;
-    let nst = if selected { th.bold(pal::ACCENT) } else { th.bold(pal::FG) };
+    let nst = if selected { th.bold(th.p.accent) } else { th.bold(th.p.text) };
     text(buf, x + 3, y, &truncate_middle(&name, f.nw as usize, th.g.ellipsis), nst, f.nw);
     let [c_cpu, c_mem, c_shm, c_gpu, c_vram] = f.cols();
     let room = |c: i32| w - c;
     if !h.seen || matches!(st, Status::Down(_) | Status::Connecting(_)) {
         let (msg, sty) = match st {
-            Status::Connecting(age) => (format!("connecting{} {}s", th.g.ellipsis, age.as_secs()), th.fg(pal::ACCENT)),
+            Status::Connecting(age) => (format!("connecting{} {}s", th.g.ellipsis, age.as_secs()), th.fg(th.p.accent)),
             Status::Down(retry) => (
                 format!(
                     "{} {}  {} retry in {}s",
@@ -121,9 +120,9 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
                     th.g.dot,
                     retry.as_secs() + 1
                 ),
-                th.fg(pal::RED),
+                th.fg(th.p.err),
             ),
-            _ => ("waiting for data".into(), th.fg(pal::MUTED)),
+            _ => ("waiting for data".into(), th.fg(th.p.muted)),
         };
         text(buf, x + c_cpu, y, &truncate(&msg, room(c_cpu).max(0) as usize, th.g.ellipsis), sty, room(c_cpu));
         return;
@@ -138,7 +137,7 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
             bar(buf, th, x + c, y, f.b, frac, grad);
         }
         let px = if f.b > 0 { x + c + f.b + 1 } else { x + c };
-        let pst = frac.map(|v| th.bold(grad.at(v))).unwrap_or_else(|| th.fg(pal::FAINT));
+        let pst = frac.map(|v| th.bold(grad.at(v))).unwrap_or_else(|| th.fg(th.p.faint));
         text(buf, px, y, &fmt_pct(frac), pst, 4);
     }
     if !f.gpu {
@@ -146,8 +145,8 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
     }
     if fr.gpus.is_empty() {
         let (msg, sty) = match &fr.gpu_error {
-            Some(e) => (format!("{} {e}", th.g.warn), th.fg(pal::YELLOW)),
-            None => ("no GPU".to_string(), th.fg(pal::FAINT)),
+            Some(e) => (format!("{} {e}", th.g.warn), th.fg(th.p.warn)),
+            None => ("no GPU".to_string(), th.fg(th.p.faint)),
         };
         text(buf, x + c_gpu, y, &truncate(&msg, room(c_gpu).max(0) as usize, th.g.ellipsis), sty, room(c_gpu));
         return;
@@ -156,7 +155,7 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
         let gx = x + c_gpu + k as i32 * f.per;
         let vx = x + c_vram + k as i32 * f.per;
         if g.err.is_some() {
-            cell(buf, gx, y, th.g.cross, th.bold(pal::RED));
+            cell(buf, gx, y, th.g.cross, th.bold(th.p.err));
             continue;
         }
         let (gl, gs) = level(th, g.util.unwrap_or(0.0) / 100.0, &th.heat);
@@ -169,13 +168,13 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
     }
     if f.idle {
         let idle = h.idle_gpus(cx.s);
-        let ist = if idle > 0 { th.bold(pal::GREEN) } else { th.fg(pal::FAINT) };
+        let ist = if idle > 0 { th.bold(th.p.ok) } else { th.fg(th.p.faint) };
         text(buf, x + c_gpu + f.maxg * f.per + 1, y, &format!("{idle} idle"), ist, 6);
     }
     if f.vtext {
         let (u, t) = h.vram();
         let vx = x + c_vram + if f.vstrip { f.maxg * f.per + 1 } else { 0 };
-        text(buf, vx, y, &fmt_pair(u, t), th.fg(pal::FG), (x + w - vx).min(9));
+        text(buf, vx, y, &fmt_pair(u, t), th.fg(th.p.text), (x + w - vx).min(9));
     }
 }
 

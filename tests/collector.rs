@@ -1,7 +1,7 @@
 //! The shipped collector, run locally through the real bootstrap (`sh -s`).
 
-use cgtop::collector;
-use cgtop::protocol::{Msg, parse_line};
+use cgtop::data::collector;
+use cgtop::data::protocol::{Msg, parse_line};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

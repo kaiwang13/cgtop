@@ -14,6 +14,10 @@
 - Slow logins tolerated (servers that take ~1 min to authenticate now connect
   instead of retrying forever); clearer messages for silent ssh failures.
 - GPU rows of a card share one column layout (fixes a 1-cell misalignment).
+- Data and presentation separated: `src/data/` (collection, protocol, model, and a
+  view-model of display-ready facts) vs `src/ui/` (theme, layout, renderers).
+- Themes: `--theme dark|light` and a `[theme]` config section to override any colour,
+  gauge gradient, per-GPU series colour or the bar glyph, with no code changes.
 
 ## 1.0.0
 

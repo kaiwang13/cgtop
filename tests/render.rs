@@ -2,13 +2,13 @@
 //! promise — every server is on screen whenever the screen can hold it.
 
 use cgtop::app::{App, Sort};
-use cgtop::config::Settings;
-use cgtop::demo::{self, Sim};
-use cgtop::model::HostState;
-use cgtop::spec::HostSpec;
-use cgtop::theme::{ColorMode, Theme};
+use cgtop::data::config::Settings;
+use cgtop::data::demo::{self, Sim};
+use cgtop::data::model::HostState;
+use cgtop::data::spec::HostSpec;
+use cgtop::data::worker::HostEvent;
+use cgtop::ui::theme::{ColorMode, Theme};
 use cgtop::ui::{self, layout::ViewMode};
-use cgtop::worker::HostEvent;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::sync::Arc;
