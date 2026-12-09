@@ -1,4 +1,4 @@
-# clustertop configuration — save as ~/.config/clustertop/config.toml
+# cgtop configuration — save as ~/.config/cgtop/config.toml
 # Every key is optional; command-line flags override these values.
 
 # Servers to watch.  Syntax per entry:  [name =] [user@]host[:port] [extra ssh args]
@@ -10,7 +10,7 @@ hosts = [
   # "gpu-b = gpu-b.internal -J bastion",
 ]
 # …or keep the list in a plain file (one host per line, # comments):
-# hosts_file = "~/.config/clustertop/hosts"
+# hosts_file = "~/.config/cgtop/hosts"
 
 interval = 1.0            # seconds between samples
 connect_timeout = 6       # seconds

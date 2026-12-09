@@ -2,7 +2,7 @@
 //! channel as real workers — try the UI anywhere, take screenshots, test layouts.
 
 use crate::config::Settings;
-use crate::protocol::{Frame, GpuStat, Hello};
+use crate::protocol::{Frame, GpuStat, Hello, Proc, ProcList};
 use crate::spec::HostSpec;
 use crate::util::{GIB, Rng};
 use crate::worker::{AppEvent, Ctl, HostEvent, Worker, Workers};
@@ -79,6 +79,72 @@ impl Sim {
         }
     }
 
+    /// A plausible process table: one training job per busy GPU plus everyday services.
+    pub fn procs(&mut self) -> ProcList {
+        const USERS: [&str; 5] = ["alice", "bob", "chen", "dmitri", "erin"];
+        const SYS: [(&str, &str, f64); 8] = [
+            ("root", "/usr/sbin/sshd -D", 0.1),
+            ("root", "/lib/systemd/systemd-journald", 0.3),
+            ("bob", "jupyter-lab --no-browser --port=8888", 1.5),
+            ("chen", "node /home/chen/.vscode-server/bin/server-main.js", 4.0),
+            ("erin", "tmux new -s exp", 0.0),
+            ("dmitri", "python -m tensorboard.main --logdir runs", 2.2),
+            ("root", "/usr/bin/dockerd -H fd://", 0.8),
+            ("alice", "rsync -a /data/imagenet /scratch/", 18.0),
+        ];
+        let r = &mut self.rng;
+        let mut procs = Vec::new();
+        let mut pid = 40_000 + (r.next_u64() % 1000) as u32;
+        for (k, &u) in self.util.iter().enumerate() {
+            if self.target[k] == 0.0 {
+                continue;
+            }
+            pid += 1 + (r.next_u64() % 97) as u32;
+            let user = USERS[(k + self.ncpu) % USERS.len()];
+            procs.push(Proc {
+                pid,
+                user: user.into(),
+                cpu: (95.0 + r.gauss(0.0, 12.0)).max(1.0),
+                rss: r.range(6.0, 40.0) * GIB,
+                state: "R".into(),
+                threads: 20 + (r.next_u64() % 40) as u32,
+                gpu_mem: Some((self.gpu.1 * self.vram[k]).round()),
+                gpu_util: Some(u.round()),
+                gpus: k.to_string(),
+                cmd: format!("python train.py --config cfg/exp{k}.yaml --local_rank {k}"),
+            });
+        }
+        for (i, (user, cmd, cpu)) in SYS.iter().enumerate() {
+            procs.push(Proc {
+                pid: 900 + i as u32 * 37,
+                user: user.to_string(),
+                cpu: (cpu * r.range(0.5, 1.5) * 10.0).round() / 10.0,
+                rss: r.range(0.02, 2.0) * GIB,
+                state: if *cpu > 10.0 { "D" } else { "S" }.into(),
+                threads: 1 + (r.next_u64() % 12) as u32,
+                gpu_mem: None,
+                gpu_util: None,
+                gpus: String::new(),
+                cmd: cmd.to_string(),
+            });
+        }
+        for i in 0..40 {
+            procs.push(Proc {
+                pid: 2000 + i * 11,
+                user: USERS[i as usize % USERS.len()].into(),
+                cpu: 0.0,
+                rss: r.range(0.001, 0.05) * GIB,
+                state: "S".into(),
+                threads: 1,
+                gpu_mem: None,
+                gpu_util: None,
+                gpus: String::new(),
+                cmd: format!("-bash (pts/{i})"),
+            });
+        }
+        ProcList { total: procs.len() + 400, procs, error: None }
+    }
+
     pub fn hello(&self, name: &str) -> Hello {
         Hello {
             host: name.to_string(),
@@ -91,6 +157,7 @@ impl Sim {
             .into(),
             kernel: "6.8.0-49-generic".into(),
             arch: "x86_64".into(),
+            py: "3.10.12".into(),
         }
     }
 
@@ -173,8 +240,11 @@ pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, tx: &Sender<AppEvent>
                         }
                         let _ = send(HostEvent::Connecting);
                         let wait = Duration::from_millis(300 + (id as u64 * 137) % 900);
-                        if matches!(rx.recv_timeout(wait), Ok(Ctl::Shutdown) | Err(RecvTimeoutError::Disconnected)) {
-                            return;
+                        let mut procs_on = false;
+                        match rx.recv_timeout(wait) {
+                            Ok(Ctl::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                            Ok(Ctl::Procs(on)) => procs_on = on,
+                            _ => {}
                         }
                         let _ = send(HostEvent::Hello(sim.hello(&name)));
                         for _ in 0..crate::model::HIST / 2 {
@@ -185,8 +255,12 @@ pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, tx: &Sender<AppEvent>
                         loop {
                             match rx.recv_timeout(iv) {
                                 Ok(Ctl::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                                Ok(Ctl::Procs(on)) => procs_on = on,
                                 _ => {
                                     if !send(HostEvent::Data(Box::new(sim.frame()))) {
+                                        return;
+                                    }
+                                    if procs_on && !send(HostEvent::Procs(Box::new(sim.procs()))) {
                                         return;
                                     }
                                 }

@@ -1,4 +1,4 @@
-# clustertop remote collector -- streamed over SSH stdin and run from memory.
+# cgtop remote collector -- streamed over SSH stdin and run from memory.
 # MUST stay compatible with Python 2.7 and 3.x (no f-strings, no nonlocal, no :=).
 # Protocol: one line per message, "@CT " + compact JSON (see src/protocol.rs).
 import os, sys, time, json, threading, socket, re, subprocess
@@ -22,9 +22,21 @@ def emit(obj):
 def watch_stdin():
     # The client keeps our stdin open for as long as it watches us.
     # EOF means it is gone: leave immediately, never linger on a server.
+    # Lines are commands: P1 = process list wanted (renews a 15 s lease), P0 = done.
+    buf = b""
     try:
-        while os.read(0, 65536):
-            pass
+        while True:
+            d = os.read(0, 65536)
+            if not d:
+                break
+            buf = (buf + d)[-4096:]
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                line = line.strip()
+                if line == b"P1":
+                    PROCS.renew()
+                elif line == b"P0":
+                    PROCS.stop()
     except Exception:
         pass
     os._exit(0)
@@ -36,6 +48,97 @@ def slurp(path):
         return f.read()
     finally:
         f.close()
+
+
+def slurpb(path):
+    f = open(path, "rb")
+    try:
+        return f.read()
+    finally:
+        f.close()
+
+
+class Procs(object):
+    """Per-process sampling, only while a client is looking: a lease the client
+    renews with "P1" on our stdin; "P0" or 15 s without renewal ends it."""
+
+    def __init__(self):
+        self.until, self.prev, self.prev_t, self.users = 0.0, {}, None, {}
+        try:
+            self.clk, self.page = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
+        except (ValueError, OSError, AttributeError):
+            self.clk, self.page = 100, 4096
+
+    def wanted(self):
+        return time.time() < self.until
+
+    def renew(self):
+        self.until = time.time() + 15
+
+    def stop(self):
+        self.until, self.prev, self.prev_t = 0.0, {}, None
+
+    def user(self, uid):
+        u = self.users.get(uid)
+        if u is None:
+            try:
+                import pwd
+                u = pwd.getpwuid(uid).pw_name
+            except Exception:
+                u = str(uid)
+            self.users[uid] = u
+        return u
+
+    def sample(self, gpu):
+        """Top processes by CPU and by memory plus every GPU user (None on the
+        first call: CPU %% needs two readings)."""
+        now = time.time()
+        dt = now - self.prev_t if self.prev_t else 0.0
+        cur, rows = {}, []
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                st = slurpb("/proc/%s/stat" % name).decode("utf-8", "replace")
+            except Exception:
+                continue
+            r = st.rfind(")")
+            f = st[r + 2:].split()
+            if r < 0 or len(f) < 22 or f[1] == "2" or name == "2":
+                continue  # kernel threads are hidden, like htop's default
+            key = name + ":" + f[19]  # pid + start time: immune to pid reuse
+            ticks = int(f[11]) + int(f[12])
+            cur[key] = ticks
+            cpu = 0.0
+            if dt > 0 and key in self.prev:
+                cpu = round(100.0 * (ticks - self.prev[key]) / self.clk / dt, 1)
+            rows.append((int(name), cpu, int(f[21]) * self.page, f[0], int(f[17]), st[st.find("(") + 1:r]))
+        first = self.prev_t is None
+        self.prev, self.prev_t = cur, now
+        if first:
+            return None
+        keep = {}
+        for x in sorted(rows, key=lambda x: -x[1])[:120] + sorted(rows, key=lambda x: -x[2])[:40]:
+            keep[x[0]] = x
+        for x in rows:
+            if x[0] in gpu:
+                keep[x[0]] = x
+        out = []
+        for pid in keep:
+            x = keep[pid]
+            try:
+                uid = os.stat("/proc/%d" % pid).st_uid
+                cmd = slurpb("/proc/%d/cmdline" % pid).replace(b"\0", b" ").strip()
+            except Exception:
+                continue  # it just exited
+            cmd = cmd.decode("utf-8", "replace")[:400] if cmd else "[" + x[5] + "]"
+            g = gpu.get(pid)
+            out.append([pid, self.user(uid), x[1], x[2], x[3], x[4], g[0] if g else None,
+                        g[1] if g else None, ",".join([str(i) for i in g[2]]) if g else "", cmd])
+        return {"t": "p", "n": len(rows), "procs": out}
+
+
+PROCS = Procs()
 
 
 def readint(path, div=1):
@@ -151,6 +254,23 @@ class Nvml(object):
 
         self.Util, self.Mem1, self.Mem2 = Util, Mem1, Mem2
         self.mem2_ver = ctypes.sizeof(Mem2) | (2 << 24)
+
+        class PInfo(ctypes.Structure):  # nvmlProcessInfo_t as used by _v2 / _v3
+            _fields_ = [("pid", ctypes.c_uint), ("usedGpuMemory", ctypes.c_ulonglong),
+                        ("gpuInstanceId", ctypes.c_uint), ("computeInstanceId", ctypes.c_uint)]
+
+        class PInfo1(ctypes.Structure):  # the original, pre-_v2 layout
+            _fields_ = [("pid", ctypes.c_uint), ("usedGpuMemory", ctypes.c_ulonglong)]
+
+        class PUtil(ctypes.Structure):  # nvmlProcessUtilizationSample_t
+            _fields_ = [("pid", ctypes.c_uint), ("timeStamp", ctypes.c_ulonglong), ("smUtil", ctypes.c_uint),
+                        ("memUtil", ctypes.c_uint), ("encUtil", ctypes.c_uint), ("decUtil", ctypes.c_uint)]
+
+        self.PUtil = PUtil
+        f = (getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v3", None)
+             or getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v2", None))
+        self.plist_fn, self.PInfo = (f, PInfo) if f else (getattr(lib, "nvmlDeviceGetComputeRunningProcesses", None), PInfo1)
+        self.putil_fn = getattr(lib, "nvmlDeviceGetProcessUtilization", None)
         n = ctypes.c_uint(0)
         self.call(count_fn, "device count", ctypes.byref(n))
         self.handles, self.names = [], []
@@ -227,6 +347,42 @@ class Nvml(object):
                     if lib.nvmlDeviceGetEnforcedPowerLimit(h, by(x)) == 0 else None
             r[6] = self.caps.get(i)
         return out
+
+
+def _nvml_procs(self):
+    """{pid: [VRAM MiB, SM util % or None, [gpu indices]]} for compute processes."""
+    by, out = ctypes.byref, {}
+    since = ctypes.c_ulonglong(int((time.time() - max(3 * IV, 3.0)) * 1e6))
+    for i, h in enumerate(self.handles):
+        if h is None:
+            continue
+        if self.plist_fn is not None:
+            n = ctypes.c_uint(0)
+            if self.plist_fn(h, by(n), None) == 7 and n.value:  # NVML_ERROR_INSUFFICIENT_SIZE
+                cap = n.value + 8
+                arr, n.value = (self.PInfo * cap)(), cap
+                if self.plist_fn(h, by(n), arr) == 0:
+                    for p in arr[:min(n.value, cap)]:
+                        e = out.setdefault(int(p.pid), [0, None, []])
+                        if p.usedGpuMemory < (1 << 63):  # else NVML_VALUE_NOT_AVAILABLE
+                            e[0] += int(p.usedGpuMemory // MIB)
+                        if i not in e[2]:
+                            e[2].append(i)
+        if self.putil_fn is not None:
+            n = ctypes.c_uint(0)
+            if self.putil_fn(h, None, by(n), since) == 7 and n.value:
+                arr = (self.PUtil * n.value)()
+                if self.putil_fn(h, arr, by(n), since) == 0:
+                    for p in arr[:n.value]:
+                        e = out.setdefault(int(p.pid), [0, None, []])
+                        e[1] = max(e[1] or 0, int(p.smUtil))
+                        if i not in e[2]:
+                            e[2].append(i)
+    # guard against an unexpected struct layout: keep only pids that exist
+    return dict((p, v) for p, v in out.items() if p > 0 and os.path.exists("/proc/%d" % p))
+
+
+Nvml.procs = _nvml_procs
 
 
 class Smi(object):
@@ -321,6 +477,7 @@ class Gpus(threading.Thread):
         threading.Thread.__init__(self)
         self.daemon = True
         self.rows, self.names, self.err, self.backend = [], [], None, ""
+        self.proc_gpu = {}
         self.ready = False
         self.busy_since = None
 
@@ -364,6 +521,17 @@ class Gpus(threading.Thread):
                             rows.append(r)
                         names.extend(b.names)
                     self.rows, self.names, self.err = rows, names, None
+                    if PROCS.wanted():
+                        pg = {}
+                        for b in backends:
+                            if hasattr(b, "procs"):
+                                try:
+                                    pg.update(b.procs())
+                                except Exception:
+                                    pass
+                        self.proc_gpu = pg
+                    elif self.proc_gpu:
+                        self.proc_gpu = {}
                 except Exception as e:
                     self.rows, self.err = [], str(e) or e.__class__.__name__
                     backends, retry = None, t0 + 10
@@ -416,6 +584,15 @@ def main():
         elif g.err:
             f["gerr"] = g.err
         emit(f)
+        if PROCS.wanted():
+            try:
+                p = PROCS.sample(g.proc_gpu)
+                if p is not None:
+                    emit(p)
+            except Exception as e:
+                emit({"t": "p", "err": str(e) or e.__class__.__name__})
+        elif PROCS.prev_t is not None:
+            PROCS.stop()  # lease expired: drop the baseline
         now = time.time()
         if nxt < now - IV or nxt > now + IV:  # overran, or the wall clock jumped
             nxt = now + IV

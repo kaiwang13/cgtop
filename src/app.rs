@@ -44,6 +44,50 @@ impl Sort {
     }
 }
 
+/// Process-list sort keys (largest first; PID ascending).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcSort {
+    Cpu,
+    Mem,
+    Gpu,
+    Vram,
+    Pid,
+}
+
+impl ProcSort {
+    pub const ALL: [ProcSort; 5] = [ProcSort::Cpu, ProcSort::Mem, ProcSort::Gpu, ProcSort::Vram, ProcSort::Pid];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ProcSort::Cpu => "cpu",
+            ProcSort::Mem => "mem",
+            ProcSort::Gpu => "gpu",
+            ProcSort::Vram => "vram",
+            ProcSort::Pid => "pid",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|x| *x == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+/// The htop-like process list of one server.
+#[derive(Clone, Debug)]
+pub struct ProcView {
+    pub host: usize,
+    pub sort: ProcSort,
+    /// selected row in the sorted list
+    pub sel: usize,
+    /// the selection follows this process when the list re-sorts
+    pub sel_pid: Option<u32>,
+    pub offset: usize,
+    /// visible rows (set by the renderer; PgUp/PgDn step)
+    pub page: usize,
+    pub opened: Instant,
+}
+
 /// Navigation geometry of the last drawn layout.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Nav {
@@ -73,6 +117,10 @@ pub struct App {
     pub suspend: bool,
     pub redraw: bool,
     pub reconnect: Vec<usize>,
+    /// Open process list (htop-like view of one server).
+    pub procs: Option<ProcView>,
+    /// Process-list leases to start / stop: (host id, wanted).
+    pub procs_ctl: Vec<(usize, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,6 +159,8 @@ impl App {
             suspend: false,
             redraw: false,
             reconnect: Vec::new(),
+            procs: None,
+            procs_ctl: Vec::new(),
         }
     }
 
@@ -184,6 +234,89 @@ impl App {
         }
     }
 
+    /// Show the process list of `host` (stops the lease of the previous one).
+    pub fn open_procs(&mut self, host: usize) {
+        if host >= self.hosts.len() || self.procs.as_ref().is_some_and(|v| v.host == host) {
+            return;
+        }
+        let sort = self.procs.as_ref().map_or(ProcSort::Cpu, |v| v.sort);
+        self.close_procs();
+        self.procs = Some(ProcView { host, sort, sel: 0, sel_pid: None, offset: 0, page: 10, opened: Instant::now() });
+        self.procs_ctl.push((host, true));
+        self.sel = host;
+    }
+
+    pub fn close_procs(&mut self) {
+        if let Some(v) = self.procs.take() {
+            self.procs_ctl.push((v.host, false));
+        }
+    }
+
+    /// Row order (indices into the host's process list) for a sort key.
+    pub fn sorted_procs(&self, host: usize, sort: ProcSort) -> Vec<usize> {
+        let Some(list) = self.hosts.get(host).and_then(|h| h.procs.as_ref()) else {
+            return Vec::new();
+        };
+        let p = &list.procs;
+        let key = |i: usize| -> f64 {
+            match sort {
+                ProcSort::Cpu => p[i].cpu,
+                ProcSort::Mem => p[i].rss,
+                ProcSort::Gpu => p[i].gpu_util.unwrap_or(-1.0),
+                ProcSort::Vram => p[i].gpu_mem.unwrap_or(-1.0),
+                ProcSort::Pid => -(p[i].pid as f64),
+            }
+        };
+        let mut idx: Vec<usize> = (0..p.len()).collect();
+        idx.sort_by(|&a, &b| key(b).total_cmp(&key(a)).then(p[a].pid.cmp(&p[b].pid)));
+        idx
+    }
+
+    fn proc_key(&mut self, code: KeyCode, now: Instant) {
+        let Some((host, sort)) = self.procs.as_ref().map(|v| (v.host, v.sort)) else { return };
+        match code {
+            KeyCode::Esc | KeyCode::Char('t') | KeyCode::Char('T') => self.close_procs(),
+            KeyCode::Char('?') | KeyCode::F(1) => self.help = true,
+            KeyCode::Char('p') | KeyCode::Char(' ') => self.paused = !self.paused,
+            KeyCode::Char('s') => {
+                let next = sort.next();
+                if let Some(v) = self.procs.as_mut() {
+                    v.sort = next;
+                }
+                self.flash(format!("processes sorted by {}", next.name()));
+            }
+            KeyCode::Char('r') => {
+                self.reconnect.push(host);
+                self.flash("reconnecting");
+            }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Right | KeyCode::Char('l') => {
+                let order = self.ordered(now);
+                if let Some(i) = order.iter().position(|&x| x == host) {
+                    let back = matches!(code, KeyCode::Left | KeyCode::Char('h'));
+                    let j = if back { i.checked_sub(1) } else { Some(i + 1).filter(|&j| j < order.len()) };
+                    if let Some(j) = j {
+                        self.open_procs(order[j]);
+                    }
+                }
+            }
+            nav => {
+                let n = self.sorted_procs(host, sort).len() as i64;
+                let Some(v) = self.procs.as_mut() else { return };
+                let step = match nav {
+                    KeyCode::Up | KeyCode::Char('k') => -1,
+                    KeyCode::Down | KeyCode::Char('j') => 1,
+                    KeyCode::PageUp => -(v.page.max(1) as i64),
+                    KeyCode::PageDown => v.page.max(1) as i64,
+                    KeyCode::Home => -n,
+                    KeyCode::End => n,
+                    _ => return,
+                };
+                v.sel = (v.sel as i64 + step).clamp(0, (n - 1).max(0)) as usize;
+                v.sel_pid = None; // the renderer pins the newly selected process
+            }
+        }
+    }
+
     pub fn on_key(&mut self, k: KeyEvent, now: Instant) {
         if k.kind == KeyEventKind::Release {
             return;
@@ -195,6 +328,8 @@ impl App {
             KeyCode::Char('l') if ctrl => self.redraw = true,
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
             _ if self.help => self.help = false, // any other key closes the help
+            _ if self.procs.is_some() => self.proc_key(k.code, now),
+            KeyCode::Char('t') | KeyCode::Char('T') => self.open_procs(self.sel),
             KeyCode::Char('?') | KeyCode::F(1) => self.help = true,
             KeyCode::Esc => self.zoom = false,
             KeyCode::Enter | KeyCode::Char('z') => self.zoom = !self.zoom && !self.hosts.is_empty(),
@@ -289,6 +424,9 @@ pub fn run_tui(mut app: App, rx: Receiver<AppEvent>, mut workers: Workers) -> an
             }
             for id in app.reconnect.drain(..) {
                 workers.reconnect(id);
+            }
+            for (id, on) in app.procs_ctl.drain(..) {
+                workers.set_procs(id, on);
             }
             if app.quit {
                 break;

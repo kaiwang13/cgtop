@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// `~/.config/clustertop/config.toml` (every key optional).
+/// `~/.config/cgtop/config.toml` (every key optional).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileConfig {
@@ -33,7 +33,7 @@ pub fn config_dir() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::spec::home().join(".config"))
-        .join("clustertop")
+        .join("cgtop")
 }
 
 /// Effective runtime settings shared by the workers and the UI.
@@ -80,7 +80,7 @@ impl Settings {
     }
 }
 
-pub const EXAMPLE_CONFIG: &str = r#"# clustertop configuration — save as ~/.config/clustertop/config.toml
+pub const EXAMPLE_CONFIG: &str = r#"# cgtop configuration — save as ~/.config/cgtop/config.toml
 # Every key is optional; command-line flags override these values.
 
 # Servers to watch.  Syntax per entry:  [name =] [user@]host[:port] [extra ssh args]
@@ -92,7 +92,7 @@ hosts = [
   # "gpu-b = gpu-b.internal -J bastion",
 ]
 # …or keep the list in a plain file (one host per line, # comments):
-# hosts_file = "~/.config/clustertop/hosts"
+# hosts_file = "~/.config/cgtop/hosts"
 
 interval = 1.0            # seconds between samples
 connect_timeout = 6       # seconds

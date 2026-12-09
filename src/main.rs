@@ -1,13 +1,13 @@
 use anyhow::{Context, Result, anyhow, bail};
+use cgtop::app::{self, App, Sort};
+use cgtop::config::{EXAMPLE_CONFIG, FileConfig, Settings, config_dir};
+use cgtop::model::Conn;
+use cgtop::spec::{self, HostSpec};
+use cgtop::theme::{ColorMode, Theme, detect_mode};
+use cgtop::ui::{self, layout::ViewMode};
+use cgtop::worker::{AppEvent, Workers};
+use cgtop::{collector, demo, logf, logx, snapshot, term};
 use clap::Parser;
-use clustertop::app::{self, App, Sort};
-use clustertop::config::{EXAMPLE_CONFIG, FileConfig, Settings, config_dir};
-use clustertop::model::Conn;
-use clustertop::spec::{self, HostSpec};
-use clustertop::theme::{ColorMode, Theme, detect_mode};
-use clustertop::ui::{self, layout::ViewMode};
-use clustertop::worker::{AppEvent, Workers};
-use clustertop::{collector, demo, logf, logx, snapshot, term};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::io::{IsTerminal, Write};
@@ -22,23 +22,23 @@ Host syntax:  [name=]target [extra ssh args]
   target is anything ssh accepts: an IP, user@host, host:port, an alias from
   ~/.ssh/config — or `local` for this machine without SSH.
 
-Hosts are taken from (first match): the command line / -f / -S, $CLUSTERTOP_HOSTS,
-`hosts` or `hosts_file` in ~/.config/clustertop/config.toml, ~/.config/clustertop/hosts.
+Hosts are taken from (first match): the command line / -f / -S, $CGTOP_HOSTS,
+`hosts` or `hosts_file` in ~/.config/cgtop/config.toml, ~/.config/cgtop/hosts.
 
 Examples:
-  clustertop 10.0.0.11 10.0.0.12        watch two servers
-  clustertop -f ~/lab.hosts             hosts from a file
-  clustertop -S 'gpu*'                  Host aliases from ~/.ssh/config
-  clustertop --demo 40                  try the UI with 40 simulated servers
-  clustertop --once --view rows         print a snapshot (scripts, reports)
-  clustertop --example-config > ~/.config/clustertop/config.toml
+  cgtop 10.0.0.11 10.0.0.12        watch two servers
+  cgtop -f ~/lab.hosts             hosts from a file
+  cgtop -S 'gpu*'                  Host aliases from ~/.ssh/config
+  cgtop --demo 40                  try the UI with 40 simulated servers
+  cgtop --once --view rows         print a snapshot (scripts, reports)
+  cgtop --example-config > ~/.config/cgtop/config.toml
 
 SSH runs with BatchMode=yes (never prompts): use keys / ssh-agent, or an
 open ControlMaster connection for hosts that need a password or 2FA.";
 
 /// Live CPU, RAM, /dev/shm, GPU and VRAM of every server — all on one screen.
 #[derive(Parser, Debug)]
-#[command(name = "clustertop", version, after_help = AFTER_HELP)]
+#[command(name = "cgtop", version, after_help = AFTER_HELP)]
 struct Cli {
     /// Servers to watch: [name=][user@]host[:port] | ssh-config alias | local
     #[arg(value_name = "HOST")]
@@ -46,7 +46,7 @@ struct Cli {
     /// Read servers from FILE (one per line, # comments)
     #[arg(short = 'f', long, value_name = "FILE")]
     file: Option<PathBuf>,
-    /// Config file [default: ~/.config/clustertop/config.toml]
+    /// Config file [default: ~/.config/cgtop/config.toml]
     #[arg(short = 'c', long, value_name = "FILE")]
     config: Option<PathBuf>,
     /// Add Host aliases from ~/.ssh/config (comma-separated globs, default all)
@@ -76,6 +76,12 @@ struct Cli {
     /// Simulate N servers (default 6): try the UI without any server
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "6")]
     demo: Option<usize>,
+    /// Start zoomed into the N-th server (1-based)
+    #[arg(long, value_name = "N")]
+    zoom: Option<usize>,
+    /// Start in the process list of the N-th server (1-based; with --once: print it)
+    #[arg(long, value_name = "N")]
+    procs: Option<usize>,
     /// Print one snapshot to stdout and exit
     #[arg(long)]
     once: bool,
@@ -114,13 +120,13 @@ fn main() -> ExitCode {
         Ok(Ok(code)) => code,
         Ok(Err(e)) => {
             term::restore();
-            eprintln!("clustertop: {e:#}");
+            eprintln!("cgtop: {e:#}");
             ExitCode::from(1)
         }
         Err(_) => {
             term::restore();
             let msg = term::PANIC_MSG.lock().ok().and_then(|m| m.clone()).unwrap_or_default();
-            eprintln!("clustertop: internal error — please report it.\n{msg}");
+            eprintln!("cgtop: internal error — please report it.\n{msg}");
             ExitCode::from(101)
         }
     }
@@ -178,7 +184,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let workers =
         if cli.demo.is_some() { demo::spawn(&specs, &settings, &tx) } else { Workers::spawn(&specs, &settings, &tx) };
-    let app = App::new(specs, settings, theme, view, sort, note);
+    let mut app = App::new(specs, settings, theme, view, sort, note);
+    if let Some(n) = cli.zoom.filter(|&n| n >= 1) {
+        app.sel = (n - 1).min(app.hosts.len().saturating_sub(1));
+        app.zoom = true;
+    }
+    if let Some(n) = cli.procs.filter(|&n| n >= 1) {
+        app.open_procs((n - 1).min(app.hosts.len().saturating_sub(1)));
+    }
     if cli.once {
         drop(tx);
         return run_once(app, rx, workers, cli.wait, cli.size);
@@ -205,7 +218,7 @@ fn resolve_hosts(cli: &Cli, fc: &FileConfig) -> Result<(Vec<HostSpec>, String)> 
         specs.push(parse(h)?);
     }
     if specs.is_empty() {
-        if let Some(p) = std::env::var_os("CLUSTERTOP_HOSTS").filter(|v| !v.is_empty()) {
+        if let Some(p) = std::env::var_os("CGTOP_HOSTS").filter(|v| !v.is_empty()) {
             specs = load(std::path::Path::new(&p))?;
         } else if !fc.hosts.is_empty() {
             specs = fc.hosts.iter().map(|h| parse(h)).collect::<Result<_>>()?;
@@ -263,8 +276,17 @@ fn run_once(
     size: Option<(u16, u16)>,
 ) -> Result<ExitCode> {
     let deadline = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
+    for (id, on) in app.procs_ctl.drain(..) {
+        workers.set_procs(id, on);
+    }
     loop {
-        let settled = app.hosts.iter().all(|h| h.seen || matches!(h.conn, Conn::Down { .. }));
+        let procs_ready = app.procs.as_ref().is_none_or(|v| {
+            let h = &app.hosts[v.host];
+            h.procs.is_some()
+                || matches!(h.conn, Conn::Down { .. })
+                || (!h.hello.host.is_empty() && h.hello.py.is_empty())
+        });
+        let settled = procs_ready && app.hosts.iter().all(|h| h.seen || matches!(h.conn, Conn::Down { .. }));
         if settled || Instant::now() >= deadline {
             break;
         }

@@ -49,6 +49,13 @@ pub struct HostState {
     pub mem_hist: VecDeque<f32>,
     pub gpu_avg_hist: VecDeque<f32>,
     pub gpu_hist: Vec<VecDeque<f32>>,
+    /// VRAM use (%) history per GPU.
+    pub gpu_mem_hist: Vec<VecDeque<f32>>,
+    /// Data frames recorded so far (aligns history buckets).
+    pub samples: u64,
+    /// Latest process list (only while someone looks at it).
+    pub procs: Option<crate::protocol::ProcList>,
+    pub procs_at: Option<Instant>,
 }
 
 fn push(h: &mut VecDeque<f32>, v: f64) {
@@ -74,6 +81,10 @@ impl HostState {
             mem_hist: VecDeque::new(),
             gpu_avg_hist: VecDeque::new(),
             gpu_hist: vec![],
+            gpu_mem_hist: vec![],
+            samples: 0,
+            procs: None,
+            procs_at: None,
         }
     }
 
@@ -81,6 +92,12 @@ impl HostState {
         match ev {
             HostEvent::Connecting => self.conn = Conn::Connecting { since: now },
             HostEvent::Hello(h) => self.hello = h,
+            HostEvent::Procs(p) => {
+                if !paused {
+                    self.procs = Some(*p);
+                    self.procs_at = Some(now);
+                }
+            }
             HostEvent::Down { error, retry_in } => {
                 self.error = error.clone();
                 self.conn = Conn::Down { error, retry_at: now + retry_in };
@@ -103,6 +120,11 @@ impl HostState {
                 for (g, h) in f.gpus.iter().zip(self.gpu_hist.iter_mut()) {
                     push(h, g.util.unwrap_or(0.0));
                 }
+                self.gpu_mem_hist.resize_with(f.gpus.len(), VecDeque::new);
+                for (g, h) in f.gpus.iter().zip(self.gpu_mem_hist.iter_mut()) {
+                    push(h, g.mem_frac().unwrap_or(0.0) * 100.0);
+                }
+                self.samples += 1;
                 if !f.gpus.is_empty() {
                     let avg = f.gpus.iter().map(|g| g.util.unwrap_or(0.0)).sum::<f64>() / f.gpus.len() as f64;
                     push(&mut self.gpu_avg_hist, avg);

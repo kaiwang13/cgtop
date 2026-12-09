@@ -8,16 +8,17 @@
 //!   SIGTERM is escalated to SIGKILL after 3 s (stopped / wedged processes);
 //! * the collector's stdin is held open; closing it makes the remote side exit.
 
+use crate::collector;
 use crate::config::Settings;
+use crate::logf;
 use crate::protocol::{self, Hello, Msg};
 use crate::spec::HostSpec;
 use crate::util::Rng;
-use crate::{collector, logf};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{self, AssertUnwindSafe};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,7 @@ pub enum HostEvent {
     Hello(Hello),
     Data(Box<protocol::Frame>),
     Down { error: String, retry_in: Duration },
+    Procs(Box<protocol::ProcList>),
 }
 
 #[derive(Debug)]
@@ -43,6 +45,8 @@ pub enum AppEvent {
 pub enum Ctl {
     Reconnect,
     Shutdown,
+    /// Process list wanted (lease renewed every 5 s) or not.
+    Procs(bool),
 }
 
 pub struct Worker {
@@ -55,6 +59,11 @@ pub struct Worker {
 pub struct Workers(pub Vec<Worker>);
 
 const BACKOFF: [f64; 6] = [1.0, 2.0, 4.0, 8.0, 15.0, 30.0];
+
+/// A session that has not produced data yet is only recycled after this long:
+/// some servers take a minute to log in (NFS home directories, heavy shell rc
+/// files).  Dead links are still caught much sooner by ssh's keep-alives.
+const SLOW_LOGIN_GRACE: u64 = 180;
 
 impl Workers {
     pub fn spawn(specs: &[HostSpec], settings: &Arc<Settings>, tx: &Sender<AppEvent>) -> Workers {
@@ -76,6 +85,12 @@ impl Workers {
                 })
                 .collect(),
         )
+    }
+
+    pub fn set_procs(&self, id: usize, on: bool) {
+        if let Some(w) = self.0.get(id) {
+            let _ = w.ctl.send(Ctl::Procs(on));
+        }
     }
 
     pub fn reconnect(&self, id: usize) {
@@ -118,8 +133,11 @@ pub fn argv(spec: &HostSpec, s: &Settings) -> Vec<String> {
     for o in [
         "BatchMode=yes".to_string(),
         format!("ConnectTimeout={}", s.connect_timeout),
-        "ServerAliveInterval=5".into(),
-        "ServerAliveCountMax=3".into(),
+        // tolerant: some servers take a minute to authenticate (NFS-backed home
+        // directories) and send no keep-alive replies meanwhile; dead links in
+        // established sessions are caught by our own data watchdog anyway
+        "ServerAliveInterval=15".into(),
+        "ServerAliveCountMax=8".into(),
         "ClearAllForwardings=yes".into(),
         "PermitLocalCommand=no".into(),
         "LogLevel=ERROR".into(),
@@ -159,10 +177,11 @@ fn supervise(
     boot: &[u8],
 ) {
     let mut fails: usize = 0;
+    let mut procs_on = false; // survives reconnects
     let mut rng = Rng::new(Rng::seeded().next_u64() ^ id as u64);
     loop {
-        let out =
-            panic::catch_unwind(AssertUnwindSafe(|| session(id, spec, s, tx, ctl, pid, boot))).unwrap_or_else(|p| {
+        let out = panic::catch_unwind(AssertUnwindSafe(|| session(id, spec, s, tx, ctl, pid, boot, &mut procs_on)))
+            .unwrap_or_else(|p| {
                 let msg = p
                     .downcast_ref::<String>()
                     .cloned()
@@ -190,14 +209,29 @@ fn supervise(
         if tx.send(AppEvent::Host(id, HostEvent::Down { error: out.error, retry_in: delay })).is_err() {
             break;
         }
-        match ctl.recv_timeout(delay) {
-            Ok(Ctl::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Ctl::Reconnect) => fails = 0,
-            Err(RecvTimeoutError::Timeout) => {}
+        let until = Instant::now() + delay;
+        loop {
+            match ctl.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Ctl::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Ctl::Reconnect) => {
+                    fails = 0;
+                    break;
+                }
+                Ok(Ctl::Procs(on)) => procs_on = on,
+                Err(RecvTimeoutError::Timeout) => break,
+            }
         }
     }
 }
 
+/// Process-list lease command to the collector (`P1` renew / `P0` stop).
+fn lease(stdin: &mut Option<ChildStdin>, on: bool) {
+    if let Some(w) = stdin.as_mut() {
+        let _ = w.write_all(if on { b"P1\n" } else { b"P0\n" }).and_then(|_| w.flush());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn session(
     id: usize,
     spec: &HostSpec,
@@ -206,6 +240,7 @@ fn session(
     ctl: &Receiver<Ctl>,
     pid: &AtomicI32,
     boot: &[u8],
+    procs_on: &mut bool,
 ) -> Outcome {
     let failed = |error: String| Outcome { error, healthy: false, user_reconnect: false, shutdown: false };
     if tx.send(AppEvent::Host(id, HostEvent::Connecting)).is_err() {
@@ -282,6 +317,7 @@ fn session(
     let mut kill_at: Option<Instant> = None;
     let mut reason: Option<String> = None;
     let (mut user_reconnect, mut shutdown) = (false, false);
+    let mut last_p1: Option<Instant> = None;
     let request_kill = |kill_at: &mut Option<Instant>| {
         if kill_at.is_none() {
             *kill_at = Some(Instant::now());
@@ -295,6 +331,13 @@ fn session(
                 signal_group(child_pid, libc::SIGTERM);
                 break;
             }
+            Ok(Ctl::Procs(on)) => {
+                *procs_on = on;
+                if !on {
+                    lease(&mut stdin, false);
+                    last_p1 = None;
+                }
+            }
             Ok(Ctl::Reconnect) => {
                 user_reconnect = true;
                 reason.get_or_insert_with(|| "reconnecting".into());
@@ -306,6 +349,9 @@ fn session(
             Ok(Some(line)) => match protocol::parse_line(&line) {
                 Some(Msg::Hello(h)) => {
                     let _ = tx.send(AppEvent::Host(id, HostEvent::Hello(h)));
+                }
+                Some(Msg::Procs(p)) => {
+                    let _ = tx.send(AppEvent::Host(id, HostEvent::Procs(p)));
                 }
                 Some(Msg::Data(d)) => {
                     if last_data.is_none() {
@@ -323,11 +369,16 @@ fn session(
             Ok(None) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
+        // renew the process-list lease once the collector is surely running
+        if *procs_on && last_data.is_some() && last_p1.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            lease(&mut stdin, true);
+            last_p1 = Some(Instant::now());
+        }
         let now = Instant::now();
         match kill_at {
             None => {
                 let why = match last_data {
-                    None if now - started > Duration::from_secs(s.connect_timeout + 20) => {
+                    None if now - started > Duration::from_secs(s.connect_timeout + SLOW_LOGIN_GRACE) => {
                         Some("no response from collector".to_string())
                     }
                     Some(t) if now - t > s.dead_after() => Some(format!("no data for {}s", (now - t).as_secs())),
@@ -383,7 +434,7 @@ fn reap(child: &mut Child, grace: Duration) -> Option<std::process::ExitStatus> 
     }
 }
 
-const HINTS: [(&str, &str); 13] = [
+const HINTS: [(&str, &str); 14] = [
     ("Host key verification failed", "unknown host key: run `ssh {t}` once to trust it"),
     ("REMOTE HOST IDENTIFICATION HAS CHANGED", "host key CHANGED: check ~/.ssh/known_hosts"),
     ("Permission denied", "ssh auth failed: key not accepted (try ssh-copy-id {t})"),
@@ -396,6 +447,7 @@ const HINTS: [(&str, &str); 13] = [
     ("Too many authentication failures", "too many auth failures (ssh agent offers too many keys?)"),
     ("Connection reset", "connection reset by peer"),
     ("Timeout, server", "server stopped responding (keepalive timeout)"),
+    ("timed out", "connection timed out (server not answering: slow login or network)"),
     ("Broken pipe", "connection lost (broken pipe)"),
 ];
 
@@ -416,7 +468,7 @@ pub fn summarize_error(lines: &[String], code: Option<i32>, signal: Option<i32>,
     match code {
         None => "connection closed".into(),
         Some(127) => "remote `sh` not found".into(),
-        Some(255) => "ssh failed (exit 255; run with --log for details)".into(),
+        Some(255) => "ssh gave up: no reply from the server (slow login or network)".into(),
         Some(c) => format!("session ended (exit {c})"),
     }
 }
@@ -434,7 +486,8 @@ mod tests {
         assert!(s("ssh: connect to host h1 port 22: Connection refused").contains("refused"));
         assert_eq!(summarize_error(&[], Some(3), None, "x"), "session ended (exit 3)");
         assert!(summarize_error(&[], None, Some(9), "x").contains("signal 9"));
-        assert!(summarize_error(&[], Some(255), None, "x").contains("exit 255"));
+        assert!(summarize_error(&[], Some(255), None, "x").contains("no reply"));
+        assert!(s("Connection to h1 port 22 timed out").contains("timed out"));
     }
 
     #[test]
@@ -442,7 +495,7 @@ mod tests {
         let spec = crate::spec::parse("u@h:2200").unwrap();
         let a = argv(&spec, &Settings::default());
         assert_eq!(a[0], "ssh");
-        for must in ["BatchMode=yes", "ClearAllForwardings=yes", "ServerAliveInterval=5"] {
+        for must in ["BatchMode=yes", "ClearAllForwardings=yes", "ServerAliveInterval=15"] {
             assert!(a.iter().any(|x| x == must), "{must}");
         }
         assert_eq!(&a[a.len() - 2..], ["h", "sh -s"]);

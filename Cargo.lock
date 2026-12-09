@@ -107,6 +107,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cgtop"
+version = "1.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "toml",
+ "unicode-width",
+]
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -145,21 +160,6 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
-
-[[package]]
-name = "clustertop"
-version = "1.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "libc",
- "ratatui",
- "serde",
- "serde_json",
- "signal-hook",
- "toml",
- "unicode-width",
-]
 
 [[package]]
 name = "colorchoice"

@@ -1,14 +1,14 @@
 //! Every view × many terminal sizes × overlays: no render errors, and — the core
 //! promise — every server is on screen whenever the screen can hold it.
 
-use clustertop::app::{App, Sort};
-use clustertop::config::Settings;
-use clustertop::demo::{self, Sim};
-use clustertop::model::HostState;
-use clustertop::spec::HostSpec;
-use clustertop::theme::{ColorMode, Theme};
-use clustertop::ui::{self, layout::ViewMode};
-use clustertop::worker::HostEvent;
+use cgtop::app::{App, Sort};
+use cgtop::config::Settings;
+use cgtop::demo::{self, Sim};
+use cgtop::model::HostState;
+use cgtop::spec::HostSpec;
+use cgtop::theme::{ColorMode, Theme};
+use cgtop::ui::{self, layout::ViewMode};
+use cgtop::worker::HostEvent;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::sync::Arc;
@@ -33,6 +33,7 @@ fn app(n: usize, mode: ColorMode, view: ViewMode) -> App {
         for _ in 0..40 {
             h.apply(HostEvent::Data(Box::new(sim.frame())), now, false);
         }
+        h.apply(HostEvent::Procs(Box::new(sim.procs())), now, false);
     }
     // one wide-character name and one host still connecting
     let mut cjk = HostState::new(HostSpec { name: "宽字符主机".into(), ..specs[0].clone() }, now);
@@ -45,7 +46,7 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
     let area = Rect::new(0, 0, w, h);
     let mut buf = Buffer::empty(area);
     ui::draw(app, &mut buf, area, Instant::now());
-    clustertop::snapshot::plain(&buf)
+    cgtop::snapshot::plain(&buf)
 }
 
 #[test]
@@ -94,12 +95,76 @@ fn colour_modes_and_ascii() {
         let area = Rect::new(0, 0, 160, 45);
         let mut buf = Buffer::empty(area);
         ui::draw(&mut a, &mut buf, area, Instant::now());
-        let ansi = clustertop::snapshot::ansi(&buf);
+        let ansi = cgtop::snapshot::ansi(&buf);
         match mode {
             ColorMode::True => assert!(ansi.contains("38;2;")),
             ColorMode::C256 => assert!(ansi.contains("38;5;") && !ansi.contains("38;2;")),
             ColorMode::Mono => assert!(!ansi.contains("38;")),
             ColorMode::C16 => assert!(!ansi.contains("38;2;") && !ansi.contains("38;5;")),
         }
+    }
+}
+
+#[test]
+fn process_view_renders_sorts_and_scrolls() {
+    use cgtop::app::ProcSort;
+    let mut a = app(3, ColorMode::True, ViewMode::Auto);
+    a.open_procs(0);
+    assert_eq!(a.procs_ctl, vec![(0, true)], "opening starts the lease");
+    for &(w, h) in &[(32, 6), (60, 15), (80, 24), (120, 40), (200, 60)] {
+        for sort in ProcSort::ALL {
+            a.procs.as_mut().unwrap().sort = sort;
+            let text = render(&mut a, w, h);
+            assert!(!text.contains("render error"), "{w}x{h} {sort:?}\n{text}");
+            if w >= 80 {
+                assert!(text.contains("COMMAND") && text.contains("train.py"), "{w}x{h}\n{text}");
+            }
+        }
+    }
+    // the selection stays visible while scrolling to the end of a long list
+    let n = a.sorted_procs(0, a.procs.as_ref().unwrap().sort).len();
+    a.procs.as_mut().unwrap().sel = n - 1;
+    a.procs.as_mut().unwrap().sel_pid = None;
+    let _ = render(&mut a, 120, 30);
+    let v = a.procs.as_ref().unwrap();
+    assert!(v.offset <= v.sel && v.sel < v.offset + v.page, "selection off screen: {v:?}");
+    // sorted largest first
+    a.procs.as_mut().unwrap().sort = ProcSort::Cpu;
+    let order = a.sorted_procs(0, ProcSort::Cpu);
+    let cpu: Vec<f64> = order.iter().map(|&i| a.hosts[0].procs.as_ref().unwrap().procs[i].cpu).collect();
+    assert!(cpu.windows(2).all(|w| w[0] >= w[1]));
+    a.close_procs();
+    assert_eq!(a.procs_ctl.last(), Some(&(0, false)), "closing ends the lease");
+}
+
+/// Dev tool: render every view to ANSI files for visual review or before/after
+/// comparison of style changes.  `CGTOP_SNAPSHOTS=dir cargo test --test render -- --ignored`
+#[test]
+#[ignore = "writes snapshot files; set CGTOP_SNAPSHOTS=dir"]
+fn dump_snapshots() {
+    let dir = std::env::var("CGTOP_SNAPSHOTS").expect("CGTOP_SNAPSHOTS=dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    for &(n, w, h) in &[(5, 190, 50), (5, 120, 30), (5, 80, 24), (40, 200, 50), (400, 200, 50)] {
+        for view in ViewMode::ALL {
+            let mut a = app(n, ColorMode::True, view);
+            let area = Rect::new(0, 0, w, h);
+            let mut buf = Buffer::empty(area);
+            ui::draw(&mut a, &mut buf, area, Instant::now());
+            let name = format!("{dir}/n{n}_{w}x{h}_{}.ans", view.name());
+            std::fs::write(name, cgtop::snapshot::ansi(&buf)).unwrap();
+        }
+    }
+    for (label, zoom, help, procs) in
+        [("zoom", true, false, false), ("help", false, true, false), ("procs", false, false, true)]
+    {
+        let mut a = app(5, ColorMode::True, ViewMode::Auto);
+        (a.zoom, a.help) = (zoom, help);
+        if procs {
+            a.open_procs(1);
+        }
+        let area = Rect::new(0, 0, 160, 45);
+        let mut buf = Buffer::empty(area);
+        ui::draw(&mut a, &mut buf, area, Instant::now());
+        std::fs::write(format!("{dir}/{label}_160x45.ans"), cgtop::snapshot::ansi(&buf)).unwrap();
     }
 }

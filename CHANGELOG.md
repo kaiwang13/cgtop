@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+- Renamed to **cgtop** (CPU + GPU top): binary `cgtop`, config `~/.config/cgtop/`,
+  `$CGTOP_HOSTS`, Debian package `cgtop`.
+- Per-GPU history: every GPU row shows a utilisation and a VRAM sparkline (≈ 1 min,
+  time-bucketed so it never jitters); spare card space and the zoom view show
+  nvtop-style braille charts with one curve per GPU.
+- Process list per server (`t`, `--procs N`): htop-like, sorted (CPU, memory, GPU%,
+  VRAM, PID), scrollable; per-process GPU indices, SM utilisation and VRAM from
+  NVML.  Sampled only while viewed (lease renewed over the session's stdin).
+- `--zoom N` starts zoomed into a server.
+- Slow logins tolerated (servers that take ~1 min to authenticate now connect
+  instead of retrying forever); clearer messages for silent ssh failures.
+- GPU rows of a card share one column layout (fixes a 1-cell misalignment).
+
 ## 1.0.0
 
 First release of the Rust implementation.

@@ -1,4 +1,4 @@
-//! clustertop — live CPU, RAM, /dev/shm, GPU and VRAM of every server in a
+//! cgtop — live CPU, RAM, /dev/shm, GPU and VRAM of every server in a
 //! cluster, on one screen.
 //!
 //! Architecture (data flows left to right):

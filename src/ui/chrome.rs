@@ -30,7 +30,7 @@ pub fn header(buf: &mut Buffer, app: &App, now: Instant, w: i32) {
         text(buf, rx, 0, " PAUSED ", pill(th, pal::YELLOW), 8);
     }
     let limit = rx - 1;
-    let mut x = text(buf, 0, 0, " clustertop ", pill(th, pal::ACCENT), 12) + 1;
+    let mut x = text(buf, 0, 0, " cgtop ", pill(th, pal::ACCENT), 12) + 1;
     let mut seg = |buf: &mut Buffer, s: &str, st: Style| -> bool {
         if x + width(s) as i32 <= limit {
             x = text(buf, x, 0, s, p(st), limit - x);
@@ -113,16 +113,29 @@ pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &
     } else {
         app.view.name().to_string()
     };
-    let items: [(&str, String); 8] = [
-        ("q", "quit".into()),
-        (th.g.arrows, "select".into()),
-        ("enter", if app.zoom { "back".into() } else { "zoom".into() }),
-        ("v", format!("view:{view}")),
-        ("s", format!("sort:{}", app.sort.name())),
-        ("p", if app.paused { "resume".into() } else { "pause".into() }),
-        ("r", "reconnect".into()),
-        ("?", "help".into()),
-    ];
+    let (ud, lr) = if th.ascii { ("j/k", "h/l") } else { ("↑↓", "←→") };
+    let items: Vec<(&str, String)> = match &app.procs {
+        Some(v) => vec![
+            ("q", "quit".into()),
+            (ud, "select".into()),
+            ("s", format!("sort:{}", v.sort.name())),
+            (lr, "server".into()),
+            ("esc", "back".into()),
+            ("p", if app.paused { "resume".into() } else { "pause".into() }),
+            ("?", "help".into()),
+        ],
+        None => vec![
+            ("q", "quit".into()),
+            (th.g.arrows, "select".into()),
+            ("enter", if app.zoom { "back".into() } else { "zoom".into() }),
+            ("v", format!("view:{view}")),
+            ("s", format!("sort:{}", app.sort.name())),
+            ("p", if app.paused { "resume".into() } else { "pause".into() }),
+            ("t", "processes".into()),
+            ("r", "reconnect".into()),
+            ("?", "help".into()),
+        ],
+    };
     let (mut x, limit) = (1, w - mw - 1);
     for (k, d) in items {
         if x + width(k) as i32 + 1 + width(&d) as i32 > limit {
@@ -133,11 +146,13 @@ pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &
     }
 }
 
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 12] = [
     ("q  Ctrl-C", "quit"),
     ("arrows  hjkl", "move the selection (switches host while zoomed)"),
     ("Enter  z", "zoom into the selected server / back"),
     ("Esc", "close help / leave zoom"),
+    ("t", "process list of the selected server (htop-like, scrollable)"),
+    ("  s  ←→  Esc", "  in the list: sort cpu/mem/gpu/vram/pid · server · back"),
     ("v", "view: auto / cards / compact / rows / tiles"),
     ("s", "sort: config / name / cpu / gpu (idle 1st) / vram (free 1st)"),
     ("p  Space", "pause / resume the display"),
@@ -154,7 +169,7 @@ pub fn help(buf: &mut Buffer, app: &App, w: i32, h: i32) {
     let panel = th.on_panel(th.fg(pal::FG));
     fill(buf, bx, by, bw, bh, " ", panel);
     frame(buf, th, bx, by, bw, bh, th.on_panel(th.bold(pal::ACCENT)));
-    let title = format!(" clustertop {}  help ", env!("CARGO_PKG_VERSION"));
+    let title = format!(" cgtop {}  help ", env!("CARGO_PKG_VERSION"));
     text(buf, bx + 3, by, &title, th.on_panel(th.bold(pal::ACCENT)), bw - 6);
     let mut y = by + 2;
     let bottom = by + bh - 1;

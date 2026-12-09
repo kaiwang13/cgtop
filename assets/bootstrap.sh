@@ -1,4 +1,4 @@
-# clustertop bootstrap: fed to `sh -s` on the server (placeholders filled in by src/collector.rs).
+# cgtop bootstrap: fed to `sh -s` on the server (placeholders filled in by src/collector.rs).
 CT_INTERVAL=@IV@; export CT_INTERVAL
 CT_PAYLOAD=@PAYLOAD@; export CT_PAYLOAD
 if [ "@SH@" != 1 ]; then
@@ -11,6 +11,7 @@ fi
 unset CT_PAYLOAD
 # ---- no python on this host: minimal POSIX sh collector (no per-core data) ----
 S=$(command -v nvidia-smi 2>/dev/null)
+[ "$CT_NOGPU" = 1 ] && S=""
 gn=""
 [ -n "$S" ] && gn=$("$S" --query-gpu=name --format=csv,noheader 2>/dev/null | awk '{gsub(/["\\]/,""); printf "%s\"%s\"", (NR>1?",":""), $0}')
 printf '@CT {"t":"h","v":1,"host":"%s","ncpu":%s,"kernel":"%s","py":""}\n' "$(uname -n)" "$(grep -c '^processor' /proc/cpuinfo)" "$(uname -r)"

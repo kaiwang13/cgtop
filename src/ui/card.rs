@@ -1,12 +1,13 @@
-//! Host cards: full (with per-core strips, GPU rows and history graphs — also the
-//! zoom view) and compact (metrics line + GPU cell grid).
+//! Host cards: full (per-core strips, GPU rows with utilisation/VRAM history,
+//! nvtop-style per-GPU charts — also the zoom view) and compact (metrics line +
+//! GPU cell grid).
 
-use super::draw::{bar, cell, cores, fill, frame, graph, spark, text, text_right};
+use super::draw::{bar, buckets, cell, cores, fill, frame, graph, line_chart, spark_vals, text, text_right};
 use super::layout::{self, Shape};
 use crate::config::Settings;
 use crate::model::{HostState, Status};
 use crate::protocol::GpuStat;
-use crate::theme::{Gradient, Theme, pal};
+use crate::theme::{self, Gradient, Rgb, Theme, pal};
 use crate::util::{MIB, fmt_dur, fmt_pair, fmt_pct, fmt_size, truncate, truncate_middle, width, wrap};
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
@@ -51,7 +52,7 @@ fn short_cpu(model: &str) -> String {
         .join(" ")
 }
 
-fn right_text(h: &HostState, st: Status, detail: bool, th: &Theme) -> String {
+pub fn right_text(h: &HostState, st: Status, detail: bool, th: &Theme) -> String {
     match st {
         Status::Up => {
             let up = h.frame.uptime.map(|u| format!("up {}", fmt_dur(u))).unwrap_or_default();
@@ -72,7 +73,7 @@ fn right_text(h: &HostState, st: Status, detail: bool, th: &Theme) -> String {
 
 /// `╭─ ● name addr ─────────── right ─╮` (drawn over the top border).
 #[allow(clippy::too_many_arguments)]
-fn title(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32, w: i32, right: &str) {
+pub fn title(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32, w: i32, right: &str) {
     let th = cx.th;
     let scol = th.status_rgb(st);
     let mut rtxt = if right.is_empty() { String::new() } else { format!(" {right} ") };
@@ -102,7 +103,89 @@ fn border_style(th: &Theme, selected: bool) -> Style {
     if selected { th.bold(pal::ACCENT) } else { th.fg(pal::BORDER) }
 }
 
-/// Full card.  `detail` = zoom view (model/kernel, power caps, per-GPU history).
+fn vram_text(g: &GpuStat) -> String {
+    match (g.mem_used, g.mem_total) {
+        (Some(u), Some(t)) if t > 0.0 => fmt_pair(u * MIB, t * MIB),
+        _ => "n/a".into(),
+    }
+}
+
+/// Column layout shared by every GPU row of a card, so the columns line up:
+/// `idx │ util bar  87% util-history │ VRAM bar  used/total VRAM-history │ 49° 469W`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GpuCols {
+    pub ub: i32,
+    /// utilisation history cells (0 = none)
+    pub us: i32,
+    pub vb: i32,
+    pub vw: i32,
+    /// VRAM history cells (0 = none)
+    pub vs: i32,
+    pub temp: bool,
+    /// power column width (0 = none)
+    pub pw: i32,
+    /// samples averaged per history cell (≈ one minute across the sparkline)
+    pub k: usize,
+}
+
+impl GpuCols {
+    pub fn new(w: i32, vw: i32, has_temp: bool, power_w: i32, interval: f64) -> Self {
+        let mut flex = w - (3 + 5 + 2 + 1 + vw); // idx, " 87%", gap, " used/total"
+        let hist_min = 2 * (4 + 1 + 8); // two groups of bar ≥4 + space + history ≥8
+        let reserve = if flex >= hist_min { hist_min } else { 8 };
+        let temp = has_temp && flex - 5 >= reserve;
+        if temp {
+            flex -= 5;
+        }
+        let pw = if power_w > 0 && flex - power_w >= reserve { power_w } else { 0 };
+        flex -= pw;
+        let (mut ub, mut us, mut vb, mut vs) = (0, 0, 0, 0);
+        if flex >= hist_min {
+            // history gets ~60 %, bars ~40 % (bars capped: the history is the point)
+            let split = |g: i32| {
+                let s = ((g - 1) * 3 / 5).max(8);
+                let b = g - 1 - s;
+                if b > 24 { (24, g - 1 - 24) } else { (b, s) }
+            };
+            (ub, us) = split(flex / 2);
+            (vb, vs) = split(flex - flex / 2);
+        } else if flex >= 8 {
+            ub = flex / 2;
+            vb = flex - ub;
+        }
+        let cells = us.max(vs).max(1) as f64;
+        let k = ((60.0 / (cells * interval.max(0.01))).round() as usize).clamp(1, 6);
+        GpuCols { ub, us, vb, vw, vs, temp, pw, k }
+    }
+
+    /// x offsets (relative to the row) where the two history columns start.
+    pub fn history_x(&self) -> (i32, i32) {
+        let u = 3 + self.ub + 5 + 1;
+        let v = 3 + self.ub + 5 + if self.us > 0 { 1 + self.us } else { 0 } + 2 + self.vb + 1 + self.vw + 1;
+        (u, v)
+    }
+
+    /// Time covered by the history columns.
+    pub fn window(&self, interval: f64) -> u64 {
+        (self.us.max(self.vs) as f64 * self.k as f64 * interval).round() as u64
+    }
+}
+
+fn gpu_cols(h: &HostState, w: i32, s: &Settings, detail: bool) -> GpuCols {
+    let gpus = &h.frame.gpus;
+    let vw = gpus.iter().map(|g| width(&vram_text(g)) as i32).max().unwrap_or(9).max(9);
+    let has_temp = gpus.iter().any(|g| g.temp.is_some());
+    let power_w = if detail && gpus.iter().any(|g| g.power_cap.is_some()) {
+        10
+    } else if gpus.iter().any(|g| g.power.is_some()) {
+        6
+    } else {
+        0
+    };
+    GpuCols::new(w, vw, has_temp, power_w, s.interval)
+}
+
+/// Full card.  `detail` = zoom view (model/kernel, power caps, bigger charts).
 #[allow(clippy::too_many_arguments)]
 pub fn card(
     buf: &mut Buffer,
@@ -168,7 +251,7 @@ pub fn card(
     let mut yy = top;
     metric(buf, yy, "CPU", f.cpu.map(|c| c / 100.0), &th.heat, &pick(&cpu_d));
     yy += 1;
-    let mut extra = ht - layout::card_h(&shape(h), gc);
+    let extra = ht - layout::card_h(&shape(h), gc);
     if extra >= 1 && !f.cores.is_empty() && bw >= 8 {
         let n = f.cores.len();
         let need = n.div_ceil(bw as usize) as i32;
@@ -189,15 +272,15 @@ pub fn card(
             text_right(buf, ix + iw, yy, &lab, th.fg(pal::FAINT));
         }
         yy += crow;
-        extra -= crow;
     }
-    let _ = extra;
     metric(buf, yy, "MEM", f.mem_frac(), &th.cool, &pick(&mem_d));
     metric(buf, yy + 1, "SHM", f.shm_frac(), &th.cool, &pick(&shm_d));
     yy += 2;
 
     if h.ngpu() > 0 || f.gpu_error.is_some() {
-        separator(buf, cx, h, x, yy, w, bst);
+        let gw = (iw - 3 * (gc as i32 - 1)) / gc as i32;
+        let cols = gpu_cols(h, gw, cx.s, detail);
+        separator(buf, cx, h, x, yy, w, bst, &cols, gc, gw);
         yy += 1;
         if f.gpus.is_empty() {
             let msg = f.gpu_error.clone().unwrap_or_else(|| "no GPU data".into());
@@ -209,12 +292,11 @@ pub fn card(
             yy += 1;
         } else {
             let rows_n = f.gpus.len().div_ceil(gc) as i32;
-            let gw = (iw - 3 * (gc as i32 - 1)) / gc as i32;
             for (k, g) in f.gpus.iter().enumerate() {
                 let (c, r) = (k as i32 / rows_n, k as i32 % rows_n);
                 let gx = ix + c * (gw + 3);
                 if yy + r < bottom {
-                    gpu_row(buf, cx, gx, yy + r, gw, g, h.gpu_hist.get(k), detail);
+                    gpu_row(buf, cx, h, k, g, gx, yy + r, &cols);
                     if c > 0 {
                         cell(buf, gx - 2, yy + r, th.g.vsep, th.fg(pal::BORDER));
                     }
@@ -228,7 +310,20 @@ pub fn card(
     }
 }
 
-fn separator(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, bst: Style) {
+/// `├─ 8× H100 80GB HBM3 ──── util 1m ─────── vram 1m ──── 3 idle ─┤`
+#[allow(clippy::too_many_arguments)]
+fn separator(
+    buf: &mut Buffer,
+    cx: &Ctx,
+    h: &HostState,
+    x: i32,
+    y: i32,
+    w: i32,
+    bst: Style,
+    cols: &GpuCols,
+    gc: usize,
+    gw: i32,
+) {
     let th = cx.th;
     cell(buf, x, y, th.g.boxc[6], bst);
     fill(buf, x + 1, y, w - 2, 1, th.g.boxc[4], th.fg(pal::BORDER));
@@ -243,89 +338,80 @@ fn separator(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, 
     let rt = truncate(&rt, (w / 2).max(0) as usize, th.g.ellipsis);
     let summary = if h.gpu_names.is_empty() { "GPU".to_string() } else { gpu_summary(&h.gpu_names, th) };
     let avail = (w - 8 - width(&rt) as i32).max(0) as usize;
-    text(buf, x + 2, y, &format!(" {} ", truncate(&summary, avail, th.g.ellipsis)), th.fg(pal::MUTED), w - 4);
+    let left_end =
+        text(buf, x + 2, y, &format!(" {} ", truncate(&summary, avail, th.g.ellipsis)), th.fg(pal::MUTED), w - 4);
+    let right_start = x + w - 2 - width(&rt) as i32;
     if !rt.is_empty() {
         text_right(buf, x + w - 2, y, &rt, rs);
+    }
+    // label the history columns when they do not collide with the texts above
+    if cols.us > 0 && !f.gpus.is_empty() {
+        let win = fmt_dur(cols.window(cx.s.interval));
+        let (ux, vx) = cols.history_x();
+        let mut free_from = left_end + 1;
+        for c in 0..gc as i32 {
+            let gx = x + 2 + c * (gw + 3);
+            for (lx, name) in [(gx + ux, "util"), (gx + vx, "vram")] {
+                let label = format!(" {name} {win} ");
+                let lw = width(&label) as i32;
+                if lx > free_from && lx - 1 + lw < right_start {
+                    text(buf, lx - 1, y, &label, th.fg(pal::FAINT), lw);
+                    free_from = lx - 1 + lw + 1;
+                }
+            }
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn gpu_row(
-    buf: &mut Buffer,
-    cx: &Ctx,
-    x: i32,
-    y: i32,
-    w: i32,
-    g: &GpuStat,
-    hist: Option<&VecDeque<f32>>,
-    detail: bool,
-) {
+fn gpu_row(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, g: &GpuStat, x: i32, y: i32, c: &GpuCols) {
     let th = cx.th;
     let idle = g.is_idle(cx.s.idle_util, cx.s.idle_mem);
-    let ist = if idle { th.bold(pal::GREEN) } else { th.fg(pal::MUTED) };
-    text(buf, x, y, &format!("{:>2}", g.idx), ist, 2);
-    let (x1, avail) = (x + 3, w - 3);
+    text(buf, x, y, &format!("{:>2}", g.idx), if idle { th.bold(pal::GREEN) } else { th.fg(pal::MUTED) }, 2);
     if let Some(e) = &g.err {
-        text(buf, x1, y, &format!("{} {e}", th.g.cross), th.fg(pal::RED), avail);
+        text(buf, x + 3, y, &format!("{} {e}", th.g.cross), th.fg(pal::RED), c.ub + c.vb + 30);
         return;
     }
     let uf = g.util.map(|u| u / 100.0);
-    let vt = match (g.mem_used, g.mem_total) {
-        (Some(u), Some(t)) if t > 0.0 => fmt_pair(u * MIB, t * MIB),
-        _ => "n/a".into(),
-    };
-    let vw = (width(&vt) as i32).max(9);
-    let tt = g.temp.map(|t| format!("{:>3}{}", t.round() as i64, th.g.deg));
-    let (pt, pw) = match (g.power, g.power_cap) {
-        (None, _) => (None, 0),
-        (Some(p), Some(c)) if detail => (Some(format!("{p:.0}/{c:.0}W")), 10),
-        (Some(p), _) => (Some(format!("{p:.0}W")), 6),
-    };
-    let mut rem = avail - (5 + 2 + 1 + vw);
-    let show_t = tt.is_some() && rem - 5 >= 16;
-    if show_t {
-        rem -= 5;
-    }
-    let show_p = pt.is_some() && rem - pw >= 22;
-    if show_p {
-        rem -= pw;
-    }
-    let mut sw = 0;
-    if detail && hist.is_some() && rem >= 56 {
-        sw = (rem - 44).min((rem / 3).max(12));
-        rem -= sw + 2;
-    }
-    let (ub, vb) = if rem >= 8 { (rem / 2, rem - rem / 2) } else { (0, 0) };
-    let mut c = x1;
-    if ub > 0 {
-        bar(buf, th, c, y, ub, uf, &th.heat);
-        c += ub;
-    }
+    let mut px = x + 3;
+    bar(buf, th, px, y, c.ub, uf, &th.heat);
+    px += c.ub;
     let ust = uf.map(|u| th.bold(th.heat.at(u))).unwrap_or_else(|| th.fg(pal::FAINT));
-    text(buf, c, y, &format!(" {}", fmt_pct(uf)), ust, 5);
-    c += 7;
-    if vb > 0 {
-        bar(buf, th, c, y, vb, g.mem_frac(), &th.cool);
-        c += vb;
+    text(buf, px, y, &format!(" {}", fmt_pct(uf)), ust, 5);
+    px += 5;
+    if c.us > 0 {
+        let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.us as usize)).unwrap_or_default();
+        spark_vals(buf, th, px + 1, y, c.us, &vals, &th.heat);
+        px += 1 + c.us;
     }
-    text(buf, c, y, &format!(" {:>width$}", vt, width = vw as usize), th.fg(pal::FG), 1 + vw);
-    c += 1 + vw;
-    if let (true, Some(t)) = (show_t, &tt) {
-        text(buf, c, y, &format!(" {t}"), th.temp_style(g.temp), 5);
-        c += 5;
+    px += 2;
+    bar(buf, th, px, y, c.vb, g.mem_frac(), &th.cool);
+    px += c.vb;
+    text(buf, px, y, &format!(" {:>width$}", vram_text(g), width = c.vw as usize), th.fg(pal::FG), 1 + c.vw);
+    px += 1 + c.vw;
+    if c.vs > 0 {
+        let vals = h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, c.k, c.vs as usize)).unwrap_or_default();
+        spark_vals(buf, th, px + 1, y, c.vs, &vals, &th.cool);
+        px += 1 + c.vs;
     }
-    if let (true, Some(p)) = (show_p, &pt) {
-        text(buf, c, y, &format!("{:>width$}", p, width = pw as usize), th.fg(pal::MUTED), pw);
-        c += pw;
+    if c.temp {
+        let t = g.temp.map(|t| format!(" {:>3}{}", t.round() as i64, th.g.deg)).unwrap_or_default();
+        text(buf, px, y, &t, th.temp_style(g.temp), 5);
+        px += 5;
     }
-    if let (true, Some(hh)) = (sw > 0, hist) {
-        spark(buf, th, c + 2, y, sw, hh, &th.heat);
+    if c.pw > 0 {
+        let p = match (g.power, g.power_cap) {
+            (Some(p), Some(cap)) if c.pw >= 10 => format!("{p:.0}/{cap:.0}W"),
+            (Some(p), _) => format!("{p:.0}W"),
+            _ => String::new(),
+        };
+        text(buf, px, y, &format!("{:>width$}", p, width = c.pw as usize), th.fg(pal::MUTED), c.pw);
     }
 }
 
 /// Centered status text for hosts that are connecting or offline.
 #[allow(clippy::too_many_arguments)]
-fn message(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32, w: i32, ht: i32) {
+pub fn message(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32, w: i32, ht: i32) {
     let th = cx.th;
     let mut lines: Vec<(String, Style)> = Vec::new();
     match st {
@@ -334,6 +420,12 @@ fn message(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32
                 format!("{} connecting{}  {}s", th.status_icon(st), th.g.ellipsis, age.as_secs()),
                 th.fg(pal::ACCENT),
             ));
+            if age.as_secs() >= 15 {
+                for l in wrap("login is slow on this server (shell start-up, NFS home?)", w as usize, 2, th.g.ellipsis)
+                {
+                    lines.push((l, th.fg(pal::MUTED)));
+                }
+            }
             if !h.error.is_empty() {
                 for l in wrap(&format!("last error: {}", h.error), w as usize, 2, th.g.ellipsis) {
                     lines.push((l, th.fg(pal::FAINT)));
@@ -360,33 +452,83 @@ fn message(buf: &mut Buffer, cx: &Ctx, h: &HostState, st: Status, x: i32, y: i32
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    GpuUtil,
+    GpuMem,
+    Cpu,
+    Mem,
+}
+
+/// Spare rows: nvtop-style per-GPU curves (utilisation and VRAM, one colour per
+/// GPU) plus CPU / RAM history when there is room.
 fn history(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, ht: i32) {
-    let th = cx.th;
-    let mut graphs: Vec<(&str, &VecDeque<f32>, &Gradient)> = vec![("CPU", &h.cpu_hist, &th.heat)];
-    if !h.frame.gpus.is_empty() {
-        graphs.push(("GPU", &h.gpu_avg_hist, &th.heat));
+    let has_gpu = !h.frame.gpus.is_empty();
+    let mut panels = if has_gpu { vec![Panel::GpuUtil, Panel::GpuMem] } else { vec![Panel::Cpu, Panel::Mem] };
+    if has_gpu && w >= 120 {
+        panels.push(Panel::Cpu);
     }
-    if h.frame.gpus.is_empty() || w >= 110 {
-        graphs.push(("MEM", &h.mem_hist, &th.cool));
+    if has_gpu && w >= 170 {
+        panels.push(Panel::Mem);
     }
     let gap = 3;
-    let mut gw = (w - gap * (graphs.len() as i32 - 1)) / graphs.len() as i32;
-    if gw < 12 {
-        graphs.truncate(1);
-        gw = w;
-    }
-    for (i, (label, hist, grad)) in graphs.iter().enumerate() {
-        let gx = x + i as i32 * (gw + gap);
-        let cur = hist.back().copied().unwrap_or(0.0) as f64;
-        let mut lx = text(buf, gx, y, label, th.bold(pal::ACCENT), 3);
-        lx = text(buf, lx + 1, y, &format!("{cur:.0}%"), th.bold(grad.at(cur / 100.0)), 5);
-        if *label == "GPU" {
-            text(buf, lx + 1, y, "avg", th.fg(pal::FAINT), 3);
+    let pw = loop {
+        let n = panels.len() as i32;
+        let pw = (w - gap * (n - 1)) / n;
+        if pw >= 24 || panels.len() == 1 {
+            break pw;
         }
-        let span = format!("last {}", fmt_dur((gw as f64 * cx.s.interval) as u64));
-        text_right(buf, gx + gw, y, &span, th.fg(pal::FAINT));
-        graph(buf, th, gx, y + 1, gw, ht - 1, hist, grad);
+        panels.pop();
+    };
+    for (i, p) in panels.iter().enumerate() {
+        let px = x + i as i32 * (pw + gap);
+        match p {
+            Panel::GpuUtil => gpu_chart(buf, cx, h, px, y, pw, ht, false),
+            Panel::GpuMem => gpu_chart(buf, cx, h, px, y, pw, ht, true),
+            Panel::Cpu => area_panel(buf, cx, "CPU", &h.cpu_hist, &cx.th.heat, px, y, pw, ht),
+            Panel::Mem => area_panel(buf, cx, "MEM", &h.mem_hist, &cx.th.cool, px, y, pw, ht),
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gpu_chart(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, ht: i32, mem: bool) {
+    let th = cx.th;
+    let hists = if mem { &h.gpu_mem_hist } else { &h.gpu_hist };
+    let span = format!("last {}", fmt_dur((w as f64 * 2.0 * cx.s.interval) as u64));
+    let legend_end = x + w - width(&span) as i32 - 1;
+    let mut lx = text(buf, x, y, if mem { "VRAM %" } else { "GPU util %" }, th.bold(pal::ACCENT), w) + 1;
+    for i in 0..hists.len() {
+        let s = i.to_string();
+        if lx + s.len() as i32 > legend_end {
+            break;
+        }
+        lx = text(buf, lx, y, &s, th.bold(theme::series(i)), 3) + 1;
+    }
+    text_right(buf, x + w, y, &span, th.fg(pal::FAINT));
+    let series: Vec<(&VecDeque<f32>, Rgb)> = hists.iter().enumerate().map(|(i, hh)| (hh, theme::series(i))).collect();
+    line_chart(buf, th, x, y + 1, w, ht - 1, &series, 100.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn area_panel(
+    buf: &mut Buffer,
+    cx: &Ctx,
+    label: &str,
+    hist: &VecDeque<f32>,
+    grad: &Gradient,
+    x: i32,
+    y: i32,
+    w: i32,
+    ht: i32,
+) {
+    let th = cx.th;
+    let cur = hist.back().copied().unwrap_or(0.0) as f64;
+    let lx = text(buf, x, y, label, th.bold(pal::ACCENT), 3);
+    text(buf, lx + 1, y, &format!("{cur:.0}%"), th.bold(grad.at(cur / 100.0)), 5);
+    let span = format!("last {}", fmt_dur((w as f64 * cx.s.interval) as u64));
+    text_right(buf, x + w, y, &span, th.fg(pal::FAINT));
+    graph(buf, th, x, y + 1, w, ht - 1, hist, grad);
 }
 
 /// Compact card: one metrics line + a grid of GPU cells; GPU summary in the bottom border.
@@ -444,14 +586,16 @@ pub fn compact(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32
         if gy >= bottom {
             break;
         }
-        compact_gpu(buf, cx, gx, gy, gw, g);
+        compact_gpu(buf, cx, h, k, gx, gy, gw, g);
         if c > 0 {
             cell(buf, gx - 2, gy, th.g.vsep, th.fg(pal::BORDER));
         }
     }
 }
 
-fn compact_gpu(buf: &mut Buffer, cx: &Ctx, x: i32, y: i32, w: i32, g: &GpuStat) {
+/// `0 ▆▆▆ 87% ▁▂▅▇ ▆▆▆ 70.2G ▅▅▆▆` — histories only when the cell is wide enough.
+#[allow(clippy::too_many_arguments)]
+fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i32, w: i32, g: &GpuStat) {
     let th = cx.th;
     let idle = g.is_idle(cx.s.idle_util, cx.s.idle_mem);
     text(buf, x, y, &format!("{:>2}", g.idx), if idle { th.bold(pal::GREEN) } else { th.fg(pal::MUTED) }, 2);
@@ -465,14 +609,60 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, x: i32, y: i32, w: i32, g: &GpuStat) 
         g.mem_used.map(|u| u / 1024.0).map(|gb| if gb < 9.95 { format!("{gb:.1}G") } else { format!("{gb:.0}G") });
     let used = used.unwrap_or_else(|| "n/a".into());
     let rem = w - 15;
-    let (ub, vb) = if rem >= 4 { (rem / 2, rem - rem / 2) } else { (0, 0) };
+    // histories (≥6 cells each) once the bars can keep 3 cells each
+    let s = if rem >= 2 * 3 + 2 * 7 { ((rem - 6) / 2 - 1).min(24) } else { 0 };
+    let bars = rem - if s > 0 { 2 * (s + 1) } else { 0 };
+    let (ub, vb) = if bars >= 4 { (bars / 2, bars - bars / 2) } else { (0, 0) };
+    let kk = ((60.0 / (s.max(1) as f64 * cx.s.interval.max(0.01))).round() as usize).clamp(1, 6);
     let mut c = x + 3;
     bar(buf, th, c, y, ub, uf, &th.heat);
     c += ub;
     let ust = uf.map(|u| th.bold(th.heat.at(u))).unwrap_or_else(|| th.fg(pal::FAINT));
     text(buf, c, y, &format!(" {}", fmt_pct(uf)), ust, 5);
-    c += 6;
+    c += 5;
+    if s > 0 {
+        let vals = h.gpu_hist.get(k).map(|hh| buckets(hh, h.samples, kk, s as usize)).unwrap_or_default();
+        spark_vals(buf, th, c + 1, y, s, &vals, &th.heat);
+        c += 1 + s;
+    }
+    c += 1;
     bar(buf, th, c, y, vb, g.mem_frac(), &th.cool);
     c += vb;
     text(buf, c, y, &format!(" {used:>5}"), th.fg(pal::FG), 6);
+    c += 6;
+    if s > 0 {
+        let vals = h.gpu_mem_hist.get(k).map(|hh| buckets(hh, h.samples, kk, s as usize)).unwrap_or_default();
+        spark_vals(buf, th, c + 1, y, s, &vals, &th.cool);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GpuCols;
+
+    #[test]
+    fn gpu_columns_fill_the_row_exactly() {
+        for w in 20..260 {
+            for (temp, pw) in [(true, 6), (false, 0), (true, 10)] {
+                let c = GpuCols::new(w, 10, temp, pw, 1.0);
+                let used = 3
+                    + c.ub
+                    + 5
+                    + if c.us > 0 { 1 + c.us } else { 0 }
+                    + 2
+                    + c.vb
+                    + 1
+                    + c.vw
+                    + if c.vs > 0 { 1 + c.vs } else { 0 }
+                    + if c.temp { 5 } else { 0 }
+                    + c.pw;
+                assert!(used <= w || c.ub + c.vb == 0, "w={w} {c:?} used={used}");
+                if w >= 60 {
+                    assert!(c.us >= 8 && c.vs >= 8, "w={w}: histories expected, {c:?}");
+                }
+            }
+        }
+        let c = GpuCols::new(91, 10, true, 6, 1.0);
+        assert_eq!(c.window(1.0) / 10, 6, "≈ one minute of history: {c:?}");
+    }
 }

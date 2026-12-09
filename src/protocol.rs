@@ -18,6 +18,8 @@ pub struct Hello {
     pub model: String,
     pub kernel: String,
     pub arch: String,
+    /// Python version of the collector ("" = POSIX-sh fallback, no process list).
+    pub py: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -83,6 +85,36 @@ impl Frame {
 pub enum Msg {
     Hello(Hello),
     Data(Box<Frame>),
+    Procs(Box<ProcList>),
+}
+
+/// One process (`{"t":"p"}` rows: pid, user, cpu, rss, state, threads, vram, gpu%, gpus, cmd).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Proc {
+    pub pid: u32,
+    pub user: String,
+    /// % of one core (above 100 for multi-threaded processes, as in htop)
+    pub cpu: f64,
+    /// resident memory, bytes
+    pub rss: f64,
+    pub state: String,
+    pub threads: u32,
+    /// VRAM in MiB over all GPUs the process uses
+    pub gpu_mem: Option<f64>,
+    /// SM utilisation %, max over its GPUs
+    pub gpu_util: Option<f64>,
+    /// GPU indices, e.g. "0,3"
+    pub gpus: String,
+    pub cmd: String,
+}
+
+/// The busiest processes of a host (top by CPU and memory, plus every GPU user).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProcList {
+    /// processes on the host (the list holds the interesting subset)
+    pub total: usize,
+    pub procs: Vec<Proc>,
+    pub error: Option<String>,
 }
 
 const TAG: &[u8] = b"@CT ";
@@ -97,7 +129,17 @@ pub fn parse_line(line: &[u8]) -> Option<Msg> {
             model: s(&v, "model"),
             kernel: s(&v, "kernel"),
             arch: s(&v, "arch"),
+            py: s(&v, "py"),
         })),
+        "p" => Some(Msg::Procs(Box::new(ProcList {
+            total: v.get("n").and_then(Value::as_u64).unwrap_or(0) as usize,
+            procs: v
+                .get("procs")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(proc_row).collect())
+                .unwrap_or_default(),
+            error: v.get("err").and_then(Value::as_str).map(str::to_string),
+        }))),
         "d" => Some(Msg::Data(Box::new(Frame {
             cpu: f(v.get("cpu")),
             cores: v
@@ -145,6 +187,26 @@ fn arr<const N: usize>(v: Option<&Value>) -> Option<[f64; N]> {
     Some(out)
 }
 
+fn proc_row(v: &Value) -> Option<Proc> {
+    let a = v.as_array()?;
+    if a.len() < 10 {
+        return None;
+    }
+    let st = |i: usize| a[i].as_str().map(str::to_string).unwrap_or_default();
+    Some(Proc {
+        pid: a[0].as_u64()? as u32,
+        user: a[1].as_str().map(str::to_string).unwrap_or_else(|| a[1].to_string()),
+        cpu: f(a.get(2)).unwrap_or(0.0),
+        rss: f(a.get(3)).unwrap_or(0.0),
+        state: st(4),
+        threads: a[5].as_u64().unwrap_or(0) as u32,
+        gpu_mem: f(a.get(6)),
+        gpu_util: f(a.get(7)),
+        gpus: st(8),
+        cmd: st(9),
+    })
+}
+
 fn gpu(v: &Value) -> Option<GpuStat> {
     let a = v.as_array()?;
     if a.len() < 8 {
@@ -182,6 +244,18 @@ mod tests {
         assert!(!d.gpus[0].is_idle(10.0, 5.0));
         assert_eq!(d.gpus[1].err.as_deref(), Some("GPU lost"));
         assert_eq!(d.gpu_backend.as_deref(), Some("nvml"));
+    }
+
+    #[test]
+    fn process_lists() {
+        let line = br#"@CT {"t":"p","n":633,"procs":[[45142,"alice",479.5,4939212800,"S",64,71000,97,"0,1","python train.py"],[1,"root",0.0,1.0,"S",1,null,null,"","/sbin/init"],["bad"]]}"#;
+        let Some(Msg::Procs(p)) = parse_line(line) else { panic!("procs expected") };
+        assert_eq!((p.total, p.procs.len()), (633, 2));
+        assert_eq!(p.procs[0].gpus, "0,1");
+        assert_eq!(p.procs[0].gpu_util, Some(97.0));
+        assert_eq!(p.procs[1].gpu_mem, None);
+        let Some(Msg::Procs(e)) = parse_line(br#"@CT {"t":"p","err":"boom"}"#) else { panic!() };
+        assert_eq!(e.error.as_deref(), Some("boom"));
     }
 
     #[test]

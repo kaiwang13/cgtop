@@ -4,6 +4,7 @@ pub mod card;
 pub mod chrome;
 pub mod draw;
 pub mod layout;
+pub mod procs;
 pub mod rows;
 pub mod tiles;
 
@@ -18,6 +19,11 @@ use std::time::Instant;
 
 /// Body height a snapshot needs to show every host at full detail.
 pub fn natural_height(app: &App, w: u16) -> u16 {
+    if let Some(v) = &app.procs {
+        let host = &app.hosts[v.host];
+        let rows = host.procs.as_ref().map_or(3, |l| l.procs.len().min(60)) as i32;
+        return (layout::compact_h(&card::shape(host), w as i32) + 1 + rows + 2).min(u16::MAX as i32) as u16;
+    }
     let order = app.ordered(Instant::now());
     let shapes: Vec<_> = order.iter().map(|&i| card::shape(&app.hosts[i])).collect();
     let p = layout::plan(&shapes, w as i32, 100_000, app.view, false);
@@ -27,7 +33,7 @@ pub fn natural_height(app: &App, w: u16) -> u16 {
 pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let (w, h) = (area.width as i32, area.height as i32);
     if w < 32 || h < 6 {
-        let msg = format!("clustertop: window too small ({w}x{h})");
+        let msg = format!("cgtop: window too small ({w}x{h})");
         draw::text(buf, 0, 0, &crate::util::truncate(&msg, w.max(0) as usize, "…"), app.theme.bold(pal::YELLOW), w);
         return;
     }
@@ -39,7 +45,8 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let sel_pos = order.iter().position(|&i| i == app.sel).unwrap_or(0);
 
     // ── plan (mutates navigation / scroll state) ───────────────────────────
-    let plan = (!app.zoom && !order.is_empty()).then(|| {
+    let procs_note = app.procs.is_some().then(|| procs::prepare(app, w, bh));
+    let plan = (!app.zoom && app.procs.is_none() && !order.is_empty()).then(|| {
         let shapes: Vec<_> = order.iter().map(|&i| card::shape(&app.hosts[i])).collect();
         layout::plan(&shapes, w, bh, app.view, true)
     });
@@ -76,6 +83,9 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let mut failed = false;
     if order.is_empty() {
         draw::text(&mut body, 2, 2, "no hosts", app.theme.fg(pal::MUTED), w);
+    } else if app.procs.is_some() {
+        failed |= guarded(|| procs::render(&mut body, &cx, app, w, bh));
+        note = procs_note.unwrap_or_default();
     } else if app.zoom {
         let host = &app.hosts[app.sel];
         let gc = if layout::card_h(&card::shape(host), 1) <= bh || w < layout::card_min_w(2) { 1 } else { 2 };

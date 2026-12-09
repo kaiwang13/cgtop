@@ -1,6 +1,6 @@
-# clustertop hosts file — one server per line, '#' starts a comment.
+# cgtop hosts file — one server per line, '#' starts a comment.
 # Syntax:  [name =] [user@]host[:port] [extra ssh args]
-# Save as ~/.config/clustertop/hosts (or pass with -f FILE).
+# Save as ~/.config/cgtop/hosts (or pass with -f FILE).
 10.0.0.11                          # by IP: the card shows the real hostname
 10.0.0.12
 gpu-a = alice@gpu-a.internal:2222  # alias = user@host:port

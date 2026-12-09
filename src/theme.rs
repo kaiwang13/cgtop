@@ -235,6 +235,22 @@ const ASCII: Glyphs = Glyphs {
     arrows: "arrows",
 };
 
+/// Distinct line colours for per-GPU series (cycled beyond eight), as in nvtop's legend.
+pub const SERIES: [Rgb; 8] = [
+    (122, 162, 247),
+    (158, 206, 106),
+    (255, 158, 100),
+    (187, 154, 247),
+    (125, 207, 255),
+    (224, 175, 104),
+    (247, 118, 142),
+    (115, 218, 202),
+];
+
+pub fn series(i: usize) -> Rgb {
+    SERIES[i % SERIES.len()]
+}
+
 /// Single-row glyphs stop at 3/4 height like the bars, so rows never merge.
 pub const ROW_LEVELS: f64 = 6.0;
 

@@ -1,7 +1,7 @@
 //! Drawing primitives on a ratatui `Buffer`.  All coordinates are `i32` and every
 //! write is clipped to the buffer, so layout math can never underflow or panic.
 
-use crate::theme::{Gradient, ROW_LEVELS, Theme, pal};
+use crate::theme::{Gradient, ROW_LEVELS, Rgb, Theme, pal};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 use std::collections::VecDeque;
@@ -155,5 +155,139 @@ pub fn cores(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, cores: &[f64]
         let v = chunk.iter().sum::<f64>() / chunk.len() as f64;
         let (g, st) = level(th, v / 100.0, &th.heat);
         cell(buf, x + i as i32, y, g, st);
+    }
+}
+
+/// Means of consecutive `k`-sample blocks, newest last, at most `cells` of them.
+/// Blocks are aligned to the absolute sample count `total`, so a sparkline does
+/// not jitter as new samples arrive.
+pub fn buckets(vals: &VecDeque<f32>, total: u64, k: usize, cells: usize) -> Vec<f32> {
+    let n = vals.len() as u64;
+    if n == 0 || k == 0 || cells == 0 || total < n {
+        return Vec::new();
+    }
+    let k = k as u64;
+    let (first, last) = (total - n, total - 1);
+    let mut out = Vec::with_capacity(cells);
+    let mut b = last / k;
+    loop {
+        let (lo, hi) = ((b * k).max(first), (b * k + k - 1).min(last));
+        let (sum, cnt) = (lo..=hi).fold((0.0f32, 0u32), |(s, c), a| (s + vals[(a - first) as usize], c + 1));
+        out.push(sum / cnt.max(1) as f32);
+        if out.len() == cells || b * k <= first || b == 0 {
+            break;
+        }
+        b -= 1;
+    }
+    out.reverse();
+    out
+}
+
+/// Sparkline of precomputed values (newest last), right-aligned in `w` cells; the
+/// part without history yet shows a faint baseline.
+pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[f32], grad: &Gradient) {
+    if w <= 0 {
+        return;
+    }
+    let n = vals.len().min(w as usize);
+    let pad = w - n as i32;
+    for i in 0..pad {
+        cell(buf, x + i, y, th.g.spark[1], th.fg(pal::TRACK));
+    }
+    for (i, v) in vals[vals.len() - n..].iter().enumerate() {
+        let (g, st) = level(th, *v as f64 / 100.0, grad);
+        cell(buf, x + pad + i as i32, y, g, st);
+    }
+}
+
+/// nvtop-style line chart: one curve per series (newest sample at the right edge),
+/// braille dots — 2 samples per cell, 4 dot rows per cell — with `vmax` at the top.
+/// Where curves cross, the later series is drawn on top.
+#[allow(clippy::too_many_arguments)]
+pub fn line_chart(
+    buf: &mut Buffer,
+    th: &Theme,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    series: &[(&VecDeque<f32>, Rgb)],
+    vmax: f32,
+) {
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let (cw, ch) = (w as usize, h as usize);
+    let norm = |v: f32| if v.is_finite() { (v / vmax).clamp(0.0, 1.0) } else { 0.0 };
+    if th.ascii {
+        for (vals, rgb) in series {
+            let n = vals.len().min(cw);
+            for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
+                let row = (ch - 1) - (norm(*v) * (ch - 1) as f32).round() as usize;
+                cell(buf, x + (cw - n + i) as i32, y + row as i32, "*", th.fg(*rgb));
+            }
+        }
+        return;
+    }
+    const BIT: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+    let (dw, dh) = (cw * 2, ch * 4);
+    let mut bits = vec![0u8; cw * ch];
+    let mut owner = vec![0usize; cw * ch];
+    for (si, (vals, _)) in series.iter().enumerate() {
+        let n = vals.len().min(dw);
+        let mut prev: Option<usize> = None;
+        for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
+            let py = dh - 1 - (norm(*v) * (dh - 1) as f32).round() as usize;
+            let px = dw - n + i;
+            let (lo, hi) = prev.map_or((py, py), |p| (p.min(py), p.max(py)));
+            for yy in lo..=hi {
+                let c = (yy / 4) * cw + px / 2;
+                bits[c] |= BIT[yy % 4][px % 2];
+                owner[c] = si;
+            }
+            prev = Some(py);
+        }
+    }
+    // faint axis along the bottom, then the curves
+    for cx in 0..cw {
+        cell(buf, x + cx as i32, y + h - 1, "\u{28C0}", th.fg(pal::TRACK));
+    }
+    let mut tmp = [0u8; 4];
+    for (c, &b) in bits.iter().enumerate() {
+        if b != 0 {
+            let glyph = char::from_u32(0x2800 + b as u32).unwrap_or(' ');
+            let (cx, cy) = ((c % cw) as i32, (c / cw) as i32);
+            cell(buf, x + cx, y + cy, glyph.encode_utf8(&mut tmp), th.fg(series[owner[c]].1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buckets_are_aligned_means() {
+        let v: VecDeque<f32> = (0..10).map(|i| i as f32).collect(); // samples 0..9
+        assert_eq!(buckets(&v, 10, 1, 3), vec![7.0, 8.0, 9.0]);
+        // k=4, total=10: blocks [8,9] (partial, newest), [4..7], [0..3]
+        assert_eq!(buckets(&v, 10, 4, 5), vec![1.5, 5.5, 8.5]);
+        // only the last 6 samples kept (absolute 4..9)
+        let tail: VecDeque<f32> = (4..10).map(|i| i as f32).collect();
+        assert_eq!(buckets(&tail, 10, 4, 5), vec![5.5, 8.5]);
+        assert!(buckets(&VecDeque::new(), 0, 2, 4).is_empty());
+    }
+
+    #[test]
+    fn braille_chart_draws_dots() {
+        use crate::theme::{ColorMode, Theme};
+        use ratatui::layout::Rect;
+        let th = Theme::new(ColorMode::True, false);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 2));
+        let flat_top: VecDeque<f32> = vec![100.0; 8].into();
+        line_chart(&mut buf, &th, 0, 0, 4, 2, &[(&flat_top, (255, 0, 0))], 100.0);
+        // 100% → the top dot row of the top cell row: dots 1 and 4 (0x01 | 0x08)
+        assert_eq!(buf[(0, 0)].symbol(), "\u{2809}");
+        assert_eq!(buf[(3, 0)].symbol(), "\u{2809}");
     }
 }
