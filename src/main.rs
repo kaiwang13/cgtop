@@ -81,12 +81,10 @@ struct Cli {
     /// Simulate N servers (default 6): try the UI without any server
     #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "6")]
     demo: Option<usize>,
-    /// Start zoomed into the N-th server (1-based)
+    /// Start in the details of the N-th server (1-based): its history and
+    /// processes. With --once: print them
     #[arg(long, value_name = "N")]
     zoom: Option<usize>,
-    /// Start in the process list of the N-th server (1-based; with --once: print it)
-    #[arg(long, value_name = "N")]
-    procs: Option<usize>,
     /// Print one snapshot to stdout and exit
     #[arg(long)]
     once: bool,
@@ -204,11 +202,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     drop(sink);
     let mut app = App::new(specs, settings, theme, view, sort, note);
     if let Some(n) = cli.zoom.filter(|&n| n >= 1) {
-        app.sel = (n - 1).min(app.hosts.len().saturating_sub(1));
-        app.zoom = true;
-    }
-    if let Some(n) = cli.procs.filter(|&n| n >= 1) {
-        app.open_procs((n - 1).min(app.hosts.len().saturating_sub(1)));
+        app.open_detail((n - 1).min(app.hosts.len().saturating_sub(1)));
     }
     if cli.once {
         drop(tx);
@@ -298,8 +292,8 @@ fn run_once(
         workers.set_procs(id, on);
     }
     loop {
-        let procs_ready = app.procs.as_ref().is_none_or(|v| {
-            let h = &app.hosts[v.host];
+        let procs_ready = app.detail.as_ref().is_none_or(|d| {
+            let h = &app.hosts[d.host];
             h.procs.is_some()
                 || matches!(h.conn, Conn::Down { .. })
                 || (!h.hello.host.is_empty() && h.hello.py.is_empty())

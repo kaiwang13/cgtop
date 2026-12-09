@@ -47,19 +47,19 @@ impl Sort {
 
 pub use crate::data::view::ProcSort;
 
-/// The htop-like process list of one server.
+/// The detail view of one server: its card (history charts) and right below
+/// it the htop-like process list.  Showing it starts the server's process
+/// sampling; leaving it, or switching server, stops it.
 #[derive(Clone, Debug)]
-pub struct ProcView {
+pub struct Detail {
     pub host: usize,
-    pub sort: ProcSort,
-    /// selected row in the sorted list
+    /// selected row of the sorted process list
     pub sel: usize,
     /// the selection follows this process when the list re-sorts
     pub sel_pid: Option<u32>,
     pub offset: usize,
-    /// visible rows (set by the renderer; PgUp/PgDn step)
+    /// visible process rows (set by the renderer; PgUp/PgDn step)
     pub page: usize,
-    pub opened: Instant,
 }
 
 /// Everything the interactive loop reacts to.
@@ -87,7 +87,6 @@ pub struct App {
     pub sort: Sort,
     /// Selected host id (index into `hosts`).
     pub sel: usize,
-    pub zoom: bool,
     pub help: bool,
     pub paused: bool,
     pub offset: i32,
@@ -99,8 +98,10 @@ pub struct App {
     pub suspend: bool,
     pub redraw: bool,
     pub reconnect: Vec<usize>,
-    /// Open process list (htop-like view of one server).
-    pub procs: Option<ProcView>,
+    /// Detail view of one server (card + process list), if shown.
+    pub detail: Option<Detail>,
+    /// Process-list order; kept when switching servers.
+    pub proc_sort: ProcSort,
     /// Process-list leases to start / stop: (host id, wanted).
     pub procs_ctl: Vec<(usize, bool)>,
 }
@@ -129,7 +130,6 @@ impl App {
             view,
             sort,
             sel: 0,
-            zoom: false,
             help: false,
             paused: false,
             offset: 0,
@@ -141,7 +141,8 @@ impl App {
             suspend: false,
             redraw: false,
             reconnect: Vec::new(),
-            procs: None,
+            detail: None,
+            proc_sort: ProcSort::Cpu,
             procs_ctl: Vec::new(),
         }
     }
@@ -216,21 +217,21 @@ impl App {
         }
     }
 
-    /// Show the process list of `host` (stops the lease of the previous one).
-    pub fn open_procs(&mut self, host: usize) {
-        if host >= self.hosts.len() || self.procs.as_ref().is_some_and(|v| v.host == host) {
+    /// Show the details of `host`: its card and process list.  The process
+    /// sampling lease moves over from the server shown before.
+    pub fn open_detail(&mut self, host: usize) {
+        if host >= self.hosts.len() || self.detail.as_ref().is_some_and(|d| d.host == host) {
             return;
         }
-        let sort = self.procs.as_ref().map_or(ProcSort::Cpu, |v| v.sort);
-        self.close_procs();
-        self.procs = Some(ProcView { host, sort, sel: 0, sel_pid: None, offset: 0, page: 10, opened: Instant::now() });
+        self.close_detail();
+        self.detail = Some(Detail { host, sel: 0, sel_pid: None, offset: 0, page: 10 });
         self.procs_ctl.push((host, true));
         self.sel = host;
     }
 
-    pub fn close_procs(&mut self) {
-        if let Some(v) = self.procs.take() {
-            self.procs_ctl.push((v.host, false));
+    pub fn close_detail(&mut self) {
+        if let Some(d) = self.detail.take() {
+            self.procs_ctl.push((d.host, false));
         }
     }
 
@@ -239,47 +240,49 @@ impl App {
         self.hosts.get(host).and_then(|h| h.procs.as_ref()).map(|l| view::sort_procs(l, sort)).unwrap_or_default()
     }
 
-    fn proc_key(&mut self, code: KeyCode, now: Instant) {
-        let Some((host, sort)) = self.procs.as_ref().map(|v| (v.host, v.sort)) else { return };
+    fn detail_key(&mut self, code: KeyCode, now: Instant) {
+        let Some(host) = self.detail.as_ref().map(|d| d.host) else { return };
         match code {
-            KeyCode::Esc | KeyCode::Char('t') | KeyCode::Char('T') => self.close_procs(),
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('z') => self.close_detail(),
             KeyCode::Char('?') | KeyCode::F(1) => self.help = true,
             KeyCode::Char('p') | KeyCode::Char(' ') => self.paused = !self.paused,
             KeyCode::Char('s') => {
-                let next = sort.next();
-                if let Some(v) = self.procs.as_mut() {
-                    v.sort = next;
-                }
-                self.flash(format!("processes sorted by {}", next.name()));
+                self.proc_sort = self.proc_sort.next();
+                self.flash(format!("processes sorted by {}", self.proc_sort.name()));
             }
             KeyCode::Char('r') => {
                 self.reconnect.push(host);
-                self.flash("reconnecting");
+                self.flash(format!("reconnecting {}", self.hosts[host].titles().0));
             }
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::Right | KeyCode::Char('l') => {
+            KeyCode::Left
+            | KeyCode::Char('h')
+            | KeyCode::BackTab
+            | KeyCode::Right
+            | KeyCode::Char('l')
+            | KeyCode::Tab => {
                 let order = self.ordered(now);
                 if let Some(i) = order.iter().position(|&x| x == host) {
-                    let back = matches!(code, KeyCode::Left | KeyCode::Char('h'));
+                    let back = matches!(code, KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab);
                     let j = if back { i.checked_sub(1) } else { Some(i + 1).filter(|&j| j < order.len()) };
                     if let Some(j) = j {
-                        self.open_procs(order[j]);
+                        self.open_detail(order[j]);
                     }
                 }
             }
             nav => {
-                let n = self.sorted_procs(host, sort).len() as i64;
-                let Some(v) = self.procs.as_mut() else { return };
+                let n = self.sorted_procs(host, self.proc_sort).len() as i64;
+                let Some(d) = self.detail.as_mut() else { return };
                 let step = match nav {
                     KeyCode::Up | KeyCode::Char('k') => -1,
                     KeyCode::Down | KeyCode::Char('j') => 1,
-                    KeyCode::PageUp => -(v.page.max(1) as i64),
-                    KeyCode::PageDown => v.page.max(1) as i64,
+                    KeyCode::PageUp => -(d.page.max(1) as i64),
+                    KeyCode::PageDown => d.page.max(1) as i64,
                     KeyCode::Home => -n,
                     KeyCode::End => n,
                     _ => return,
                 };
-                v.sel = (v.sel as i64 + step).clamp(0, (n - 1).max(0)) as usize;
-                v.sel_pid = None; // the renderer pins the newly selected process
+                d.sel = (d.sel as i64 + step).clamp(0, (n - 1).max(0)) as usize;
+                d.sel_pid = None; // the renderer pins the newly selected process
             }
         }
     }
@@ -295,15 +298,12 @@ impl App {
             KeyCode::Char('l') if ctrl => self.redraw = true,
             KeyCode::Char('q') | KeyCode::Char('Q') => self.quit = true,
             _ if self.help => self.help = false, // any other key closes the help
-            _ if self.procs.is_some() => self.proc_key(k.code, now),
-            KeyCode::Char('t') | KeyCode::Char('T') => self.open_procs(self.sel),
+            _ if self.detail.is_some() => self.detail_key(k.code, now),
             KeyCode::Char('?') | KeyCode::F(1) => self.help = true,
-            KeyCode::Esc => self.zoom = false,
-            KeyCode::Enter | KeyCode::Char('z') => self.zoom = !self.zoom && !self.hosts.is_empty(),
+            KeyCode::Enter | KeyCode::Char('z') => self.open_detail(self.sel),
             KeyCode::Char('v') => {
                 self.view = self.view.next();
                 self.offset = 0;
-                self.zoom = false;
                 self.flash(format!("view: {}", self.view.name()));
             }
             KeyCode::Char('s') => {
@@ -333,9 +333,7 @@ impl App {
             return;
         }
         let i = order.iter().position(|&x| x == self.sel).unwrap_or(0) as i64;
-        let (row, col) = if self.zoom {
-            (1, 1)
-        } else if self.nav.rows_per_col > 0 {
+        let (row, col) = if self.nav.rows_per_col > 0 {
             (1, self.nav.rows_per_col as i64)
         } else {
             (self.nav.grid_cols.max(1) as i64, 1)

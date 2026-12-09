@@ -93,27 +93,27 @@ pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &
         app.view.name().to_string()
     };
     let (ud, lr) = if th.ascii { ("j/k", "h/l") } else { ("↑↓", "←→") };
-    let items: Vec<(&str, String)> = match &app.procs {
-        Some(v) => vec![
+    let items: Vec<(&str, String)> = if app.detail.is_some() {
+        vec![
             ("q", "quit".into()),
-            (ud, "select".into()),
-            ("s", format!("sort:{}", v.sort.name())),
-            (lr, "server".into()),
             ("esc", "back".into()),
+            (ud, "scroll".into()),
+            ("s", format!("sort:{}", app.proc_sort.name())),
+            (lr, "server".into()),
             ("p", if app.paused { "resume".into() } else { "pause".into() }),
             ("?", "help".into()),
-        ],
-        None => vec![
+        ]
+    } else {
+        vec![
             ("q", "quit".into()),
             (th.g.arrows, "select".into()),
-            ("enter", if app.zoom { "back".into() } else { "zoom".into() }),
+            ("enter", "details".into()),
             ("v", format!("view:{view}")),
             ("s", format!("sort:{}", app.sort.name())),
             ("p", if app.paused { "resume".into() } else { "pause".into() }),
-            ("t", "processes".into()),
             ("r", "reconnect".into()),
             ("?", "help".into()),
-        ],
+        ]
     };
     let (mut x, limit) = (1, w - mw - 1);
     for (k, d) in items {
@@ -125,19 +125,18 @@ pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &
     }
 }
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 11] = [
     ("q  Ctrl-C", "quit"),
-    ("arrows  hjkl", "move the selection (switches host while zoomed)"),
-    ("Enter  z", "zoom into the selected server / back"),
-    ("Esc", "close help / leave zoom"),
-    ("t", "process list of the selected server (htop-like, scrollable)"),
-    ("  s  ←→  Esc", "  in the list: sort cpu/mem/gpu/vram/pid · server · back"),
+    ("arrows  hjkl", "move the selection"),
+    ("PgUp PgDn Home End", "jump"),
+    ("Enter  z", "details of the selected server: history, processes below"),
+    ("  ↑↓  PgUp PgDn", "  in details: move through the processes"),
+    ("  s  ←→  Esc", "  in details: sort cpu/mem/gpu/vram/pid · server · back"),
     ("v", "view: auto / cards / compact / rows / tiles"),
-    ("s", "sort: config / name / cpu / gpu (idle 1st) / vram (free 1st)"),
+    ("s", "sort servers: config / name / cpu / gpu (idle 1st) / vram (free 1st)"),
     ("p  Space", "pause / resume the display"),
     ("r", "reconnect offline servers now (else the selected one)"),
     ("Ctrl-Z  Ctrl-L", "suspend to the shell / redraw"),
-    ("PgUp PgDn Home End", "jump"),
 ];
 
 pub fn help(buf: &mut Buffer, app: &App, w: i32, h: i32) {

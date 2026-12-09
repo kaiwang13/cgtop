@@ -34,7 +34,7 @@ fn process_list_of_first_server() {
     let list = std::env::var("CGTOP_TEST_HOSTS").expect("set CGTOP_TEST_HOSTS=\"host1 host2 …\"");
     let host = list.split_whitespace().next().expect("at least one host");
     let out = Command::new(env!("CARGO_BIN_EXE_cgtop"))
-        .args(["--once", "--procs", "1", "--color", "none", "--wait", "60", "--size", "160x30", host])
+        .args(["--once", "--zoom", "1", "--color", "none", "--wait", "60", "--size", "160x30", host])
         .output()
         .expect("run cgtop");
     let text = String::from_utf8_lossy(&out.stdout);

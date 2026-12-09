@@ -2,6 +2,7 @@
 
 pub mod card;
 pub mod chrome;
+pub mod detail;
 pub mod draw;
 pub mod layout;
 pub mod procs;
@@ -19,10 +20,8 @@ use std::time::Instant;
 
 /// Body height a snapshot needs to show every host at full detail.
 pub fn natural_height(app: &App, w: u16) -> u16 {
-    if let Some(v) = &app.procs {
-        let host = &app.hosts[v.host];
-        let rows = host.procs.as_ref().map_or(3, |l| l.procs.len().min(60)) as i32;
-        return (layout::compact_h(&card::shape(host), w as i32) + 1 + rows + 2).min(u16::MAX as i32) as u16;
+    if app.detail.is_some() {
+        return (detail::natural_h(app, Instant::now()) + 2).min(u16::MAX as i32) as u16;
     }
     let order = app.ordered(Instant::now());
     let shapes: Vec<_> = order.iter().map(|&i| card::shape(&app.hosts[i])).collect();
@@ -52,8 +51,8 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let sel_pos = order.iter().position(|&i| i == app.sel).unwrap_or(0);
 
     // ── plan (mutates navigation / scroll state) ───────────────────────────
-    let procs_note = app.procs.is_some().then(|| procs::prepare(app, w, bh));
-    let plan = (!app.zoom && app.procs.is_none() && !order.is_empty()).then(|| {
+    let detail_note = app.detail.is_some().then(|| detail::prepare(app, w, bh, now));
+    let plan = (app.detail.is_none() && !order.is_empty()).then(|| {
         let shapes: Vec<_> = order.iter().map(|&i| card::shape(&app.hosts[i])).collect();
         layout::plan(&shapes, w, bh, app.view, true)
     });
@@ -90,15 +89,13 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, now: Instant) {
     let mut failed = false;
     if order.is_empty() {
         draw::text(&mut body, 2, 2, "no hosts", app.theme.fg(app.theme.p.muted), w);
-    } else if app.procs.is_some() {
-        failed |= guarded(|| procs::render(&mut body, &cx, app, w, bh));
-        note = procs_note.unwrap_or_default();
-    } else if app.zoom {
-        let host = &app.hosts[app.sel];
-        let gc = if layout::card_h(&card::shape(host), 1) <= bh || w < layout::card_min_w(2) { 1 } else { 2 };
-        failed |= guarded(|| card::card(&mut body, &cx, host, 0, 1, w, bh, false, gc, true));
-        let arrows = if app.theme.ascii { "</>" } else { "←/→" };
-        note = format!("host {}/{}  {arrows} switch", sel_pos + 1, order.len());
+    } else if app.detail.is_some() {
+        failed |= guarded(|| detail::render(&mut body, &cx, app, w, bh));
+        let host = format!("host {}/{}", sel_pos + 1, order.len());
+        note = match detail_note.filter(|n| !n.is_empty()) {
+            Some(n) => format!("{n} {} {host}", app.theme.g.dot),
+            None => host,
+        };
     } else if let Some(p) = &plan {
         let names: Vec<_> = order.iter().map(|&i| &app.hosts[i]).collect();
         let maxg = names.iter().map(|h| h.ngpu()).max().unwrap_or(0);

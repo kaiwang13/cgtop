@@ -1,15 +1,15 @@
-//! htop-like process list of one server: the busiest processes by CPU, memory
-//! and GPU (per-process VRAM and SM utilisation from NVML), sorted, scrollable.
+//! htop-like process table of one server, right below its card in the detail
+//! view: the busiest processes by CPU and memory plus every GPU user (with
+//! per-process VRAM and SM utilisation from NVML), sorted and scrollable.
 
-use super::card::{self, Ctx};
+use super::card::Ctx;
 use super::draw::{fill, text, text_right};
-use super::layout;
 use crate::app::{App, ProcSort};
-use crate::data::model::{HostState, Status};
+use crate::data::model::Status;
 use crate::data::protocol::Proc;
 use crate::data::view::ProcCells;
 use crate::ui::theme::{ColorMode, Theme};
-use crate::util::{fmt_dur, truncate, width};
+use crate::util::{fmt_dur, truncate};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Modifier, Style};
 
@@ -46,31 +46,23 @@ fn columns(w: i32) -> Vec<Col> {
     cols
 }
 
-/// Height of the server summary above the table.
-fn header_h(h: &HostState, w: i32, bh: i32) -> i32 {
-    layout::compact_h(&card::shape(h), w).clamp(3, (bh / 3).max(3))
-}
-
-/// Before drawing: keep the selection on its process, keep it on screen.
-/// Returns the footer note.
-pub fn prepare(app: &mut App, w: i32, bh: i32) -> String {
-    let Some(v) = app.procs.clone() else { return String::new() };
-    let (sel, sel_pid, offset, vis, note) = {
-        let host = &app.hosts[v.host];
-        let vis = (bh - header_h(host, w, bh) - 1).max(1) as usize;
-        let order = app.sorted_procs(v.host, v.sort);
+/// Before drawing: keep the selection on its process and within the `vis`
+/// visible rows.  Returns the footer note ("120 of 812 processes").
+pub fn prepare(app: &mut App, vis: usize) -> String {
+    let Some(d) = app.detail.clone() else { return String::new() };
+    let (sel, sel_pid, offset, note) = {
+        let host = &app.hosts[d.host];
+        let Some(list) = host.procs.as_ref() else { return String::new() };
+        let order = app.sorted_procs(d.host, app.proc_sort);
         let n = order.len();
-        let Some(list) = host.procs.as_ref() else {
-            return format!("process list of {} {} Esc back", host.titles().0, app.theme.g.dot);
-        };
         let pid_at = |i: usize| order.get(i).map(|&k| list.procs[k].pid);
-        let mut sel = v.sel.min(n.saturating_sub(1));
-        if let Some(pid) = v.sel_pid {
+        let mut sel = d.sel.min(n.saturating_sub(1));
+        if let Some(pid) = d.sel_pid {
             if let Some(i) = (0..n).find(|&i| pid_at(i) == Some(pid)) {
                 sel = i;
             }
         }
-        let mut offset = v.offset.min(n.saturating_sub(vis));
+        let mut offset = d.offset.min(n.saturating_sub(vis));
         if sel < offset {
             offset = sel;
         } else if sel >= offset + vis {
@@ -78,49 +70,45 @@ pub fn prepare(app: &mut App, w: i32, bh: i32) -> String {
         }
         let age = host.procs_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
         let fresh = if age >= 3 { format!(" {} updated {} ago", app.theme.g.dot, fmt_dur(age)) } else { String::new() };
-        let note = format!(
-            "{} of {} processes {} sorted by {}{}",
-            list.procs.len(),
-            list.total,
-            app.theme.g.dot,
-            v.sort.name(),
-            fresh
-        );
-        (sel, pid_at(sel), offset, vis, note)
+        (sel, pid_at(sel), offset, format!("{} of {} processes{fresh}", list.procs.len(), list.total))
     };
-    if let Some(pv) = app.procs.as_mut() {
-        (pv.sel, pv.sel_pid, pv.offset, pv.page) = (sel, sel_pid, offset, vis);
+    if let Some(dv) = app.detail.as_mut() {
+        (dv.sel, dv.sel_pid, dv.offset, dv.page) = (sel, sel_pid, offset, vis);
     }
     note
 }
 
-pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
-    let Some(v) = &app.procs else { return };
+/// The table in rows `y .. y + ht`: column header, then one row per process.
+pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) {
+    let Some(d) = &app.detail else { return };
+    if ht < 1 {
+        return;
+    }
     let th = cx.th;
-    let host = &app.hosts[v.host];
-    let ch = header_h(host, w, bh);
-    card::compact(buf, cx, host, 0, 1, w, ch, true);
-    let y0 = 1 + ch;
+    let host = &app.hosts[d.host];
     let cols = columns(w);
-    fill(buf, 0, y0, w, 1, " ", th.on_panel(Style::new()));
+    fill(buf, 0, y, w, 1, " ", th.on_panel(Style::new()));
     let mut x = 0;
     for c in &cols {
-        let active = c.sort == Some(v.sort);
+        let active = c.sort == Some(app.proc_sort);
         let label = if active { format!("{}{}", c.name, if th.ascii { "v" } else { "▼" }) } else { c.name.into() };
         let st = th.on_panel(if active { th.bold(th.p.accent) } else { th.bold(th.p.muted) });
         if c.right {
-            text_right(buf, x + c.w, y0, &label, st);
+            text_right(buf, x + c.w, y, &label, st);
         } else {
-            text(buf, x, y0, &label, st, c.w + 1);
+            text(buf, x, y, &label, st, c.w + 1);
         }
         x += c.w + 1;
     }
-    text(buf, x, y0, "COMMAND", th.on_panel(th.bold(th.p.muted)), w - x);
+    text(buf, x, y, "COMMAND", th.on_panel(th.bold(th.p.muted)), w - x);
     let cmd_x = x;
 
     let st = host.status(cx.now, cx.s.stale_after());
+    let msg_y = y + if ht >= 3 { 2 } else { 1 };
     let empty = |buf: &mut Buffer, msg: &str, style: Style| {
-        text(buf, 2, y0 + 2, &truncate(msg, (w - 4).max(0) as usize, th.g.ellipsis), style, w - 4);
+        if ht >= 2 {
+            text(buf, 2, msg_y, &truncate(msg, (w - 4).max(0) as usize, th.g.ellipsis), style, w - 4);
+        }
     };
     if matches!(st, Status::Down(_) | Status::Connecting(_)) && host.procs.is_none() {
         return empty(buf, "waiting for the server to come back…", th.fg(th.p.muted));
@@ -144,11 +132,11 @@ pub fn render(buf: &mut Buffer, cx: &Ctx, app: &App, w: i32, bh: i32) {
         return empty(buf, &format!("process list error: {e}"), th.fg(th.p.err));
     }
     let mem_total = host.frame.mem.map(|m| m[0]).unwrap_or(0.0);
-    let vis = (bh - ch - 1).max(0) as usize;
-    let order = app.sorted_procs(v.host, v.sort);
-    for (row, &k) in order.iter().skip(v.offset).take(vis).enumerate() {
-        let selected = v.offset + row == v.sel;
-        proc_row(buf, th, &list.procs[k], &cols, cmd_x, y0 + 1 + row as i32, w, selected, mem_total);
+    let vis = (ht - 1) as usize;
+    let order = app.sorted_procs(d.host, app.proc_sort);
+    for (row, &k) in order.iter().skip(d.offset).take(vis).enumerate() {
+        let selected = d.offset + row == d.sel;
+        proc_row(buf, th, &list.procs[k], &cols, cmd_x, y + 1 + row as i32, w, selected, mem_total);
     }
 }
 
@@ -230,7 +218,6 @@ fn proc_row(
     if !args.is_empty() {
         text(buf, cx, y, &format!(" {args}"), pick(th.fg(th.p.text)), room - (cx - cmd_x));
     }
-    let _ = width;
 }
 
 #[cfg(test)]

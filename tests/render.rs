@@ -15,6 +15,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn app(n: usize, mode: ColorMode, view: ViewMode) -> App {
+    app_with(n, mode, view, 40)
+}
+
+/// `n` demo servers (one offline) plus a still-connecting one, each with
+/// `frames` samples of history.
+fn app_with(n: usize, mode: ColorMode, view: ViewMode, frames: usize) -> App {
     let settings = Arc::new(Settings::default());
     let specs = demo::specs(n);
     let mut app = App::new(specs.clone(), settings, Theme::new(mode, false), view, Sort::Config, String::new());
@@ -30,7 +36,7 @@ fn app(n: usize, mode: ColorMode, view: ViewMode) -> App {
             continue;
         }
         h.apply(HostEvent::Hello(sim.hello(&h.spec.name)), now, false);
-        for _ in 0..40 {
+        for _ in 0..frames {
             h.apply(HostEvent::Data(Box::new(sim.frame())), now, false);
         }
         h.apply(HostEvent::Procs(Box::new(sim.procs())), now, false);
@@ -58,7 +64,11 @@ fn all_views_all_sizes_render_cleanly() {
             for view in ViewMode::ALL {
                 for (zoom, help) in [(false, false), (true, false), (false, true)] {
                     a.view = view;
-                    a.zoom = zoom;
+                    if zoom {
+                        a.open_detail(0);
+                    } else {
+                        a.close_detail();
+                    }
                     a.help = help;
                     let text = render(&mut a, w, h);
                     assert_eq!(text.lines().count(), h as usize);
@@ -106,35 +116,52 @@ fn colour_modes_and_ascii() {
 }
 
 #[test]
-fn process_view_renders_sorts_and_scrolls() {
+fn details_show_the_card_with_processes_below() {
     use cgtop::app::ProcSort;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    let key = |a: &mut App, code: KeyCode| a.on_key(KeyEvent::from(code), Instant::now());
     let mut a = app(3, ColorMode::True, ViewMode::Auto);
-    a.open_procs(0);
-    assert_eq!(a.procs_ctl, vec![(0, true)], "opening starts the lease");
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.detail.as_ref().map(|d| d.host), Some(0));
+    assert_eq!(a.procs_ctl, vec![(0, true)], "details start the process lease");
     for &(w, h) in &[(32, 6), (60, 15), (80, 24), (120, 40), (200, 60)] {
         for sort in ProcSort::ALL {
-            a.procs.as_mut().unwrap().sort = sort;
+            a.proc_sort = sort;
             let text = render(&mut a, w, h);
             assert!(!text.contains("render error"), "{w}x{h} {sort:?}\n{text}");
             if w >= 80 {
-                assert!(text.contains("COMMAND") && text.contains("train.py"), "{w}x{h}\n{text}");
+                let row = |s: &str| text.lines().position(|l| l.contains(s));
+                let (card, table) = (row("SHM"), row("COMMAND"));
+                assert!(card.is_some() && card < table, "card first, processes below: {w}x{h}\n{text}");
+                assert!(sort == ProcSort::Pid || text.contains("train.py"), "{w}x{h} {sort:?}\n{text}");
+                assert!(text.contains("esc back") && text.contains(" processes"), "footer: {w}x{h}\n{text}");
             }
         }
     }
+    // a tall screen keeps the history charts in the card above the processes
+    a.proc_sort = ProcSort::Cpu;
+    let text = render(&mut a, 160, 50);
+    let row = |s: &str| text.lines().position(|l| l.contains(s));
+    assert!(row("GPU util %").is_some() && row("GPU util %") < row("COMMAND"), "{text}");
     // the selection stays visible while scrolling to the end of a long list
-    let n = a.sorted_procs(0, a.procs.as_ref().unwrap().sort).len();
-    a.procs.as_mut().unwrap().sel = n - 1;
-    a.procs.as_mut().unwrap().sel_pid = None;
+    key(&mut a, KeyCode::End);
     let _ = render(&mut a, 120, 30);
-    let v = a.procs.as_ref().unwrap();
-    assert!(v.offset <= v.sel && v.sel < v.offset + v.page, "selection off screen: {v:?}");
+    let n = a.sorted_procs(0, a.proc_sort).len();
+    let d = a.detail.clone().unwrap();
+    assert_eq!(d.sel, n - 1);
+    assert!(d.offset <= d.sel && d.sel < d.offset + d.page, "selection off screen: {d:?}");
     // sorted largest first
-    a.procs.as_mut().unwrap().sort = ProcSort::Cpu;
     let order = a.sorted_procs(0, ProcSort::Cpu);
     let cpu: Vec<f64> = order.iter().map(|&i| a.hosts[0].procs.as_ref().unwrap().procs[i].cpu).collect();
     assert!(cpu.windows(2).all(|w| w[0] >= w[1]));
-    a.close_procs();
-    assert_eq!(a.procs_ctl.last(), Some(&(0, false)), "closing ends the lease");
+    // → shows the next server and moves the lease; Esc goes back to the overview
+    key(&mut a, KeyCode::Right);
+    assert_eq!(a.detail.as_ref().map(|d| d.host), Some(1));
+    assert_eq!(a.procs_ctl[1..], [(0, false), (1, true)]);
+    key(&mut a, KeyCode::Esc);
+    assert!(a.detail.is_none() && a.sel == 1);
+    assert_eq!(a.procs_ctl.last(), Some(&(1, false)), "leaving ends the lease");
+    assert!(render(&mut a, 160, 50).contains("enter details"));
 }
 
 /// Dev tool: render every view to ANSI files for visual review or before/after
@@ -146,7 +173,7 @@ fn dump_snapshots() {
     std::fs::create_dir_all(&dir).unwrap();
     for &(n, w, h) in &[(5, 190, 50), (5, 120, 30), (5, 80, 24), (40, 200, 50), (400, 200, 50)] {
         for view in ViewMode::ALL {
-            let mut a = app(n, ColorMode::True, view);
+            let mut a = app_with(n, ColorMode::True, view, 150);
             let area = Rect::new(0, 0, w, h);
             let mut buf = Buffer::empty(area);
             ui::draw(&mut a, &mut buf, area, Instant::now());
@@ -154,13 +181,11 @@ fn dump_snapshots() {
             std::fs::write(name, cgtop::snapshot::ansi(&buf)).unwrap();
         }
     }
-    for (label, zoom, help, procs) in
-        [("zoom", true, false, false), ("help", false, true, false), ("procs", false, false, true)]
-    {
-        let mut a = app(5, ColorMode::True, ViewMode::Auto);
-        (a.zoom, a.help) = (zoom, help);
-        if procs {
-            a.open_procs(1);
+    for (label, zoom, help) in [("zoom", true, false), ("help", false, true)] {
+        let mut a = app_with(5, ColorMode::True, ViewMode::Auto, 150);
+        a.help = help;
+        if zoom {
+            a.open_detail(0);
         }
         let area = Rect::new(0, 0, 160, 45);
         let mut buf = Buffer::empty(area);

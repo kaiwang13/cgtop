@@ -1,6 +1,6 @@
 //! Host cards: full (per-core strips, GPU rows with utilisation/VRAM history,
-//! nvtop-style per-GPU charts — also the zoom view) and compact (metrics line +
-//! GPU cell grid).
+//! nvtop-style per-GPU charts — also the top of the detail view) and compact
+//! (metrics line + GPU cell grid).
 
 use super::draw::{bar, buckets, cell, cores, fill, frame, graph, line_chart, spark_vals, text, text_right};
 use super::layout::{self, Shape};
@@ -153,7 +153,7 @@ fn gpu_cols(h: &HostState, w: i32, s: &Settings, detail: bool) -> GpuCols {
     GpuCols::new(w, vw, has_temp, power_w, s.interval)
 }
 
-/// Full card.  `detail` = zoom view (model/kernel, power caps, bigger charts).
+/// Full card.  `detail` = top of the detail view (model/kernel, power caps, bigger charts).
 #[allow(clippy::too_many_arguments)]
 pub fn card(
     buf: &mut Buffer,

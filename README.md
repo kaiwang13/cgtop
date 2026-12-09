@@ -8,11 +8,11 @@ right now?"* and *"who is using it?"* at a glance, whether you have 5 servers or
 
 * Every server stays on one screen; the layout adapts to the window.
 * Every GPU row has its own **utilisation and VRAM history**: a one-minute
-  sparkline per card. Cards with room to spare, and the zoom view, add
+  sparkline per card. Cards with room to spare, and a server's details, add
   nvtop-style charts with one curve per GPU.
-* An htop-like **process list** per server (`t`) shows who uses CPU, RAM and
-  which GPUs, with per-process GPU% and VRAM. It is sorted from highest usage
-  down and is scrollable.
+* **Enter** opens a server's details: its card with history charts and, right
+  below it, an htop-like **process list** of who uses CPU, RAM and which GPUs
+  (with per-process GPU% and VRAM), sorted from highest usage down and scrollable.
 * It is agentless and a single static binary: nothing is installed on the servers.
 
 ## Every server on one screen
@@ -34,11 +34,12 @@ charts. Names are shortened in the middle (`node0123` → `n…123`) so node num
 stay readable. Scrolling only happens when you force a specific view, or beyond
 what the screen can physically hold (about 8 cells per server).
 
-## Processes: who is using the CPU and the GPUs?
+## Server details: history, and who is using the CPU and the GPUs
 
-Select a server and press **`t`**:
+Select a server and press **Enter**. Its card, with history charts, stays on top,
+and the processes using the server are listed right below:
 
-![process list](docs/processes.png)
+![server details](docs/details.png)
 
 * The list shows the busiest processes by CPU and by memory, plus **every process
   using a GPU**: which GPUs it uses (`0-3`), its SM utilisation (GPU%) and its VRAM,
@@ -46,10 +47,12 @@ Select a server and press **`t`**:
   CPU → memory → GPU% → VRAM → PID.
 * `↑↓` / `PgUp` `PgDn` / `Home` `End` scroll. The selection follows its process as
   the list re-sorts. `←→` switch to the neighbouring server; `Esc` goes back.
-* Sampling only runs while you look at a server's list. The client holds a lease
-  that it renews every 5 s, and the server stops sampling when the lease ends, so
-  servers you are not inspecting pay nothing for this feature.
-* `cgtop --once --procs 2` prints the process list of the 2nd server, which is
+* On a short terminal the card gives up its charts first, so at least five
+  processes stay visible.
+* Processes are only sampled while a server's details are open. The client holds
+  a lease that it renews every 5 s, and the server stops sampling when the lease
+  ends, so servers you are not inspecting pay nothing for this feature.
+* `cgtop --once --zoom 2` prints the 2nd server's details and processes, which is
   handy in scripts.
 
 ## Install
@@ -72,7 +75,7 @@ cgtop 10.0.0.11 10.0.0.12 10.0.0.13      # watch these servers
 cgtop -f ~/lab.hosts                     # servers from a file
 cgtop -S 'gpu*'                          # Host aliases from ~/.ssh/config
 cgtop --demo 40                          # try it with 40 simulated servers
-cgtop --zoom 2                           # start zoomed into the 2nd server
+cgtop --zoom 2                           # start in the 2nd server's details
 cgtop --once --view rows                 # one snapshot to stdout (scripts, cron, reports)
 ```
 
@@ -139,10 +142,9 @@ collection or interpretation.
 |---|---|
 | `q`, `Ctrl-C` | quit |
 | arrows, `hjkl` | move the selection |
-| `Enter` | zoom into a server (`Esc` to go back) |
-| `t` | process list of the selected server |
+| `Enter` | details of the selected server: history, processes below (`Esc` to go back) |
 | `v` | view: auto, cards, compact, rows, tiles |
-| `s` | sort servers: config, name, cpu, gpu (idle first), vram (free first) |
+| `s` | sort servers: config, name, cpu, gpu (idle first), vram (free first); in details: sort the processes |
 | `p` | pause the display |
 | `r` | reconnect now |
 | `Ctrl-Z` | suspend |
@@ -189,8 +191,8 @@ cgtop ──┬─ ssh host1 'sh -s' ◄─ bootstrap ─► collector (in memor
 
 | | |
 |---|---|
-| cgtop process | ≈ 0.5 % of one core (also with a process list open) |
-| per server | 0.3–0.7 % of one core and ≈ 30 MB RSS, plus a few % of one core while its process list is open |
+| cgtop process | ≈ 0.5 % of one core (also with a server's details open) |
+| per server | 0.3–0.7 % of one core and ≈ 30 MB RSS, plus a few % of one core while its details are open |
 | binary | ≈ 1.8 MB, static (musl), no runtime dependencies |
 
 ## Troubleshooting
@@ -225,11 +227,11 @@ MAINTAINER="Name <email>" packaging/build-release.sh   # dist/: tarball, .deb, S
  src/data/worker, demo    sessions, leases                   presets, glyphs, gradients
  src/data/protocol        wire format        src/ui/layout   density ladder (geometry)
  src/data/model           host state,        src/ui/draw     bars, sparklines, charts
-                          history            src/ui/card, rows, tiles, procs, chrome
+                          history            src/ui/card, rows, tiles, detail, procs, chrome
  src/data/view   ───────► display-ready facts: texts, fractions, idle/status,
                           cluster totals, process cells & ordering
  assets/collector.py, bootstrap.sh  remote side (keep Python 2.7-compatible)
- src/app.rs   interaction state (selection, views, process list) + event loop
+ src/app.rs   interaction state (selection, views, details) + event loop
 ```
 
 The UI depends on `data::view` and `data::model`, and nothing in `src/data/`
