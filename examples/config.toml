@@ -1,0 +1,25 @@
+# clustertop configuration — save as ~/.config/clustertop/config.toml
+# Every key is optional; command-line flags override these values.
+
+# Servers to watch.  Syntax per entry:  [name =] [user@]host[:port] [extra ssh args]
+#   "local" watches this machine without ssh; IPs are titled with the real hostname.
+hosts = [
+  "10.0.0.11",
+  "10.0.0.12",
+  # "gpu-a = alice@gpu-a.internal:2222",
+  # "gpu-b = gpu-b.internal -J bastion",
+]
+# …or keep the list in a plain file (one host per line, # comments):
+# hosts_file = "~/.config/clustertop/hosts"
+
+interval = 1.0            # seconds between samples
+connect_timeout = 6       # seconds
+ssh_options = []          # extra `ssh -o` options, e.g. ["StrictHostKeyChecking=accept-new"]
+
+view = "auto"             # auto | cards | compact | rows | tiles
+sort = "config"           # config | name | cpu | gpu | vram
+color = "auto"            # auto | truecolor | 256 | 16 | none
+ascii = false             # ASCII-only glyphs for unusual fonts
+
+idle_gpu_util = 10.0      # a GPU is "idle" below this utilisation (%)
+idle_gpu_mem = 5.0        # … and below this VRAM use (% of total)

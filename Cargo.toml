@@ -1,0 +1,26 @@
+[package]
+name = "clustertop"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Live CPU, RAM, /dev/shm, GPU and VRAM of every server in a cluster, on one screen"
+readme = "README.md"
+keywords = ["monitoring", "gpu", "tui", "cluster", "nvidia"]
+categories = ["command-line-utilities"]
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive"] }
+libc = "0.2"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+signal-hook = "0.3"
+toml = "1"
+unicode-width = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
