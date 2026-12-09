@@ -178,8 +178,13 @@ impl Sim {
                 self.target[k] = r.pick(&[0.0, 60.0, 95.0, 100.0]);
                 self.vram[k] = if self.target[k] == 0.0 { 0.004 } else { r.range(0.3, 0.97) };
             }
-            let noise = if self.target[k] > 0.0 { r.range(-12.0, 12.0) } else { 0.0 };
-            let u = (self.util[k] + (self.target[k] - self.util[k]) * 0.3 + noise).clamp(0.0, 100.0);
+            // training runs steadily near its target, with a short dip every ~45 s
+            // (input pipeline, evaluation, checkpoints), staggered per GPU
+            let busy = self.target[k] > 0.0;
+            let dip = busy && (self.t + 11 * k as u64) % 45 < 3;
+            let goal = if dip { self.target[k] * 0.4 } else { self.target[k] };
+            let noise = if busy { r.range(-4.0, 4.0) } else { 0.0 };
+            let u = (self.util[k] + (goal - self.util[k]) * 0.35 + noise).clamp(0.0, 100.0);
             self.util[k] = u;
             gpus.push(GpuStat {
                 idx: k as u32,

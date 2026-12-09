@@ -1,7 +1,7 @@
 //! Drawing primitives on a ratatui `Buffer`.  All coordinates are `i32` and every
 //! write is clipped to the buffer, so layout math can never underflow or panic.
 
-use crate::ui::theme::{Gradient, ROW_LEVELS, Rgb, Theme};
+use crate::ui::theme::{Meter, ROW_LEVELS, Rgb, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 use std::collections::VecDeque;
@@ -80,18 +80,19 @@ pub fn frame(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, st: S
     }
 }
 
-/// Meter of 3/4-height blocks (rows stay visually separate).  Colour follows the
-/// position (calm start, hot end); the last cell is blended for sub-cell precision.
-pub fn bar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, frac: Option<f64>, grad: &Gradient) {
+/// Gauge of `th.bar` cells on a track of the same glyph.  Its meter colours it
+/// along its length (classic) or in one colour for the value; the last cell is
+/// blended for sub-cell precision.
+pub fn bar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, frac: Option<f64>, m: &Meter) {
     if w <= 0 {
         return;
     }
-    let f = frac.filter(|f| f.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0) * w as f64;
+    let v = frac.filter(|f| f.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
+    let f = v * w as f64;
     let (full, part) = if th.blend { (f.floor() as i32, f - f.floor()) } else { (f.round() as i32, 0.0) };
-    let last = (w - 1).max(1) as f64;
     let track = th.fg(th.p.track);
     for i in 0..w {
-        let pos = grad.at(i as f64 / last);
+        let pos = m.cell(i, w, v);
         if i < full {
             cell(buf, x + i, y, &th.bar, th.fg(pos));
         } else if i == full && part >= 0.12 {
@@ -105,28 +106,28 @@ pub fn bar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, frac: Option<f6
 }
 
 /// Glyph + style for a single-row level indicator (sparklines, per-GPU strips).
-pub fn level(th: &Theme, frac: f64, grad: &Gradient) -> (&'static str, Style) {
+pub fn level(th: &Theme, frac: f64, m: &Meter) -> (&'static str, Style) {
     let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
     let lvl = (f * ROW_LEVELS).round() as usize;
-    if lvl == 0 { (th.g.spark[1], th.fg(th.p.border)) } else { (th.g.spark[lvl], th.fg(grad.at(f))) }
+    if lvl == 0 { (th.g.spark[1], th.fg(th.p.border)) } else { (th.g.spark[lvl], th.fg(m.at(f))) }
 }
 
 /// Newest sample on the right.
-pub fn spark(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &VecDeque<f32>, grad: &Gradient) {
+pub fn spark(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &VecDeque<f32>, m: &Meter) {
     if w <= 0 {
         return;
     }
     let n = vals.len().min(w as usize);
     let pad = w - n as i32;
     for (i, v) in vals.iter().skip(vals.len() - n).enumerate() {
-        let (g, st) = level(th, *v as f64 / 100.0, grad);
+        let (g, st) = history_level(th, *v as f64 / 100.0, m);
         cell(buf, x + pad + i as i32, y, g, st);
     }
 }
 
 /// Multi-row area graph with a vertical colour ramp.
 #[allow(clippy::too_many_arguments)]
-pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals: &VecDeque<f32>, grad: &Gradient) {
+pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals: &VecDeque<f32>, m: &Meter) {
     if w <= 0 || h <= 0 {
         return;
     }
@@ -138,7 +139,7 @@ pub fn graph(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, h: i32, vals:
         let mut r = 0;
         while eighths > 0 && r < h {
             let g = th.g.spark[eighths.min(8) as usize];
-            cell(buf, x + pad + i as i32, y + h - 1 - r, g, th.fg(grad.at((r as f64 + 0.5) / h as f64)));
+            cell(buf, x + pad + i as i32, y + h - 1 - r, g, th.fg(m.at((r as f64 + 0.5) / h as f64)));
             eighths -= 8;
             r += 1;
         }
@@ -185,7 +186,7 @@ pub fn buckets(vals: &VecDeque<f32>, total: u64, k: usize, cells: usize) -> Vec<
 
 /// Sparkline of precomputed values (newest last), right-aligned in `w` cells; the
 /// part without history yet shows a faint baseline.
-pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[f32], grad: &Gradient) {
+pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[f32], m: &Meter) {
     if w <= 0 {
         return;
     }
@@ -195,9 +196,20 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
         cell(buf, x + i, y, th.g.spark[1], th.fg(th.p.track));
     }
     for (i, v) in vals[vals.len() - n..].iter().enumerate() {
-        let (g, st) = level(th, *v as f64 / 100.0, grad);
+        let (g, st) = history_level(th, *v as f64 / 100.0, m);
         cell(buf, x + pad + i as i32, y, g, st);
     }
+}
+
+/// `level` for a history sample: faded per the look, so history never
+/// outshines the current gauges.
+fn history_level(th: &Theme, frac: f64, m: &Meter) -> (&'static str, Style) {
+    let (g, st) = level(th, frac, m);
+    if th.fade <= 0.0 || g == th.g.spark[1] && st == th.fg(th.p.border) {
+        return (g, st);
+    }
+    let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.0 };
+    (g, th.fg(th.faded(m.at(f))))
 }
 
 /// nvtop-style line chart: one curve per series (newest sample at the right edge),

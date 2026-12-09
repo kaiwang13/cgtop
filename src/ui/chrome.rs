@@ -62,17 +62,17 @@ pub fn header(buf: &mut Buffer, app: &App, now: Instant, w: i32) {
             && seg(buf, &format!(" {} ", th.g.dot), th.fg(th.p.muted))
             && seg(buf, &format!("{} idle", c.idle_gpus), idle_style)
             && seg(buf, &format!(" {} ", th.g.dot), th.fg(th.p.muted))
-            && seg(buf, &format!("{:.0}% avg", c.gpu_util), th.bold(th.heat.at(c.gpu_util / 100.0)));
+            && seg(buf, &format!("{:.0}% avg", c.gpu_util), th.value(c.gpu_util / 100.0, &th.heat));
         if c.vram_total > 0.0 {
             let _ = seg(buf, &sep, th.fg(th.p.border))
                 && seg(buf, "VRAM ", th.fg(th.p.muted))
-                && seg(buf, &fmt_pair(c.vram_used, c.vram_total), th.bold(th.cool.at(c.vram_used / c.vram_total)));
+                && seg(buf, &fmt_pair(c.vram_used, c.vram_total), th.value(c.vram_used / c.vram_total, &th.cool));
         }
     }
     if c.cores > 0 {
         let _ = seg(buf, &sep, th.fg(th.p.border))
             && seg(buf, "CPU ", th.fg(th.p.muted))
-            && seg(buf, &format!("{:.0}%", c.cpu_busy), th.bold(th.heat.at(c.cpu_busy / 100.0)))
+            && seg(buf, &format!("{:.0}%", c.cpu_busy), th.value(c.cpu_busy / 100.0, &th.heat))
             && seg(buf, &format!(" of {} cores", c.cores), th.fg(th.p.muted));
     }
 }
@@ -85,7 +85,7 @@ pub fn footer(buf: &mut Buffer, app: &App, now: Instant, w: i32, y: i32, note: &
     let msg = truncate(msg, (w / 2).max(0) as usize, th.g.ellipsis);
     let mw = if msg.is_empty() { 0 } else { width(&msg) as i32 + 2 };
     if mw > 0 {
-        text(buf, w - mw, y, &format!("{msg} "), p(th.fg(th.p.warn)), mw);
+        text(buf, w - mw, y, &format!("{msg} "), p(th.fg(th.p.note)), mw);
     }
     let view = if app.view == super::layout::ViewMode::Auto {
         format!("auto{}{}", th.g.dot, app.level.name())
@@ -169,24 +169,19 @@ pub fn help(buf: &mut Buffer, app: &App, w: i32, h: i32) {
         heading(buf, y, "LEGEND");
         y += 1;
     }
-    for (label, desc, grad) in [
-        ("CPU  GPU", "load: teal > green > amber > red", Some(&th.heat)),
-        ("MEM  SHM  VRAM", "capacity: blue > purple > red", Some(&th.cool)),
-    ] {
+    for (label, desc, m) in th.legend() {
         if y >= bottom {
             return;
         }
-        if let Some(g) = grad {
-            for i in 0..14 {
-                cell(buf, bx + 3 + i, y, &th.bar, th.on_panel(th.fg(g.at(i as f64 / 13.0))));
-            }
+        for i in 0..14 {
+            cell(buf, bx + 3 + i, y, &th.bar, th.on_panel(th.fg(m.at(i as f64 / 13.0))));
         }
         text(buf, bx + 18, y, label, th.on_panel(th.bold(th.p.accent)), 16);
         text(
             buf,
             bx + 35,
             y,
-            &truncate(desc, (bw - 38).max(0) as usize, th.g.ellipsis),
+            &truncate(&desc, (bw - 38).max(0) as usize, th.g.ellipsis),
             th.on_panel(th.fg(th.p.muted)),
             bw - 38,
         );

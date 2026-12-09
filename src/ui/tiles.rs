@@ -70,10 +70,10 @@ pub fn tile(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, s
     }
     let f = &h.frame;
     let cpu = f.cpu.map(|c| c / 100.0);
-    text_right(buf, x + w, y, &fmt_pct(cpu), cpu.map(|c| th.bold(th.heat.at(c))).unwrap_or_default());
+    text_right(buf, x + w, y, &fmt_pct(cpu), cpu.map(|c| th.value(c, &th.heat)).unwrap_or_default());
     let mem = f.mem_frac();
     let mem_s = fmt_pct(mem);
-    text_right(buf, x + w, y + 1, &mem_s, mem.map(|m| th.bold(th.cool.at(m))).unwrap_or_default());
+    text_right(buf, x + w, y + 1, &mem_s, mem.map(|m| th.value(m, &th.cool)).unwrap_or_default());
     if f.gpus.is_empty() {
         text(buf, x, y + 1, "no GPU", th.fg(th.p.faint), w - 5);
     } else {
@@ -116,6 +116,6 @@ pub fn micro(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, 
         strip(buf, cx, h, x + w - tail, y, tail);
     } else {
         let cpu = h.frame.cpu.map(|c| c / 100.0);
-        text_right(buf, x + w, y, &fmt_pct(cpu), cpu.map(|c| th.bold(th.heat.at(c))).unwrap_or_default());
+        text_right(buf, x + w, y, &fmt_pct(cpu), cpu.map(|c| th.value(c, &th.heat)).unwrap_or_default());
     }
 }

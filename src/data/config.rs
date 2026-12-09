@@ -29,30 +29,41 @@ impl FileConfig {
     }
 }
 
-/// `[theme]` in config.toml: a preset plus optional colour overrides (`"#rrggbb"`).
-/// Kept as plain strings here; the UI turns it into a palette.
+/// `[theme]` in config.toml: a preset plus optional overrides (colours as
+/// `"#rrggbb"`).  Kept as plain values here; the UI turns it into a look.
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeConfig {
-    /// "dark" (default) or "light"
+    /// "dark" (default), "light" or "classic"
     pub preset: Option<String>,
-    /// glyph used for bar cells, e.g. "█" or "■"
+    /// "solid" (one colour per gauge) or "gradient" (colour along the gauge)
+    pub gauges: Option<String>,
+    /// solid gauges: MEM/SHM/VRAM turn `warn` from this percentage …
+    pub warn_at: Option<f64>,
+    /// … and `err` from this one
+    pub err_at: Option<f64>,
+    /// glyph of gauge cells, e.g. "━", "▆" or "█"
     pub bar: Option<String>,
     pub text: Option<String>,
     pub muted: Option<String>,
     pub faint: Option<String>,
     pub border: Option<String>,
     pub accent: Option<String>,
+    pub label: Option<String>,
     pub ok: Option<String>,
     pub warn: Option<String>,
     pub err: Option<String>,
+    pub gpu: Option<String>,
     pub vram: Option<String>,
     pub track: Option<String>,
     pub panel: Option<String>,
+    pub note: Option<String>,
     pub ink: Option<String>,
-    /// gauge gradient for load, low → high
+    pub sel_bg: Option<String>,
+    pub sel_fg: Option<String>,
+    /// gauge colours for load, low → high (one colour = uniform)
     pub load: Option<Vec<String>>,
-    /// gauge gradient for capacity, low → high
+    /// gauge colours for capacity, low → high
     pub capacity: Option<Vec<String>>,
     /// per-GPU curve colours
     pub series: Option<Vec<String>>,
@@ -136,14 +147,17 @@ ascii = false             # ASCII-only glyphs for unusual fonts
 idle_gpu_util = 10.0      # a GPU is "idle" below this utilisation (%)
 idle_gpu_mem = 5.0        # … and below this VRAM use (% of total)
 
-# Look: a preset plus any colour overrides ("#rrggbb").  Nothing else to change.
+# Look: a preset plus any overrides (colours as "#rrggbb").  Nothing else to change.
 [theme]
-preset = "dark"           # dark | light
-# bar = "█"               # glyph for bar cells (default "▆")
-# accent = "#7aa2f7"      # also: text muted faint border ok warn err vram track panel ink
-# load = ["#73daca", "#9ece6a", "#e0af68", "#f7768e"]   # CPU/GPU gauges, low → high
-# capacity = ["#7aa2f7", "#bb9af7", "#f7768e"]          # MEM/SHM/VRAM gauges
-# series = ["#7aa2f7", "#9ece6a", "#ff9e64", "#bb9af7"] # per-GPU curves
+preset = "dark"           # dark | light | classic (the 1.0 colours)
+# gauges = "solid"        # solid: one colour per gauge | gradient: colour along the gauge
+# warn_at = 85            # solid gauges: MEM/SHM/VRAM turn amber from here (%) …
+# err_at = 95             # … and red from here
+# bar = "━"               # glyph of gauge cells, e.g. "▆" or "█"
+# accent = "#58a6ff"      # also: text muted faint border label ok warn err gpu vram track panel note ink sel_bg sel_fg
+# load = ["#346ec8", "#79b8ff"]       # CPU/GPU gauges, low → high (one colour = uniform)
+# capacity = ["#7a64cd", "#b496ff"]   # MEM/SHM/VRAM gauges
+# series = ["#79b8ff", "#6ccc8c", "#e5ba5c", "#b998ff"]   # per-GPU curves
 "##;
 
 #[cfg(test)]
@@ -160,5 +174,20 @@ mod tests {
     #[test]
     fn unknown_keys_are_rejected() {
         assert!(toml::from_str::<FileConfig>("intervall = 2").is_err());
+        assert!(toml::from_str::<FileConfig>("[theme]\ncolour = \"#ffffff\"").is_err());
+    }
+
+    #[test]
+    fn theme_section_parses() {
+        let c: FileConfig = toml::from_str(
+            "[theme]\npreset = \"classic\"\ngauges = \"solid\"\nwarn_at = 80\nerr_at = 92.5\nbar = \"█\"\n\
+             note = \"#8b949e\"\nload = [\"#58a6ff\"]",
+        )
+        .expect("theme must parse");
+        let t = c.theme;
+        assert_eq!((t.preset.as_deref(), t.gauges.as_deref()), (Some("classic"), Some("solid")));
+        assert_eq!((t.warn_at, t.err_at), (Some(80.0), Some(92.5)), "integers are accepted as percentages");
+        assert_eq!((t.bar.as_deref(), t.note.as_deref()), (Some("█"), Some("#8b949e")));
+        assert_eq!(t.load, Some(vec!["#58a6ff".to_string()]));
     }
 }

@@ -8,10 +8,10 @@ use crate::app::{App, ProcSort};
 use crate::data::model::Status;
 use crate::data::protocol::Proc;
 use crate::data::view::ProcCells;
-use crate::ui::theme::{ColorMode, Theme};
+use crate::ui::theme::Theme;
 use crate::util::{fmt_dur, truncate};
 use ratatui::buffer::Buffer;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 
 #[derive(Clone, Copy)]
 struct Col {
@@ -152,11 +152,7 @@ fn proc_row(
     sel: bool,
     mem_total: f64,
 ) {
-    let sel_style = if th.mode == ColorMode::Mono {
-        Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-    } else {
-        th.bold(th.p.ink).bg(th.c(th.p.accent))
-    };
+    let sel_style = th.selected();
     if sel {
         fill(buf, 0, y, w, 1, " ", sel_style);
     }
@@ -178,17 +174,22 @@ fn proc_row(
             }
             "THR" => (v.threads.clone(), th.fg(th.p.muted)),
             "CPU%" => {
-                let st = if v.cpu_pct < 0.05 { th.fg(th.p.faint) } else { th.bold(th.heat.at(v.cpu_pct / 100.0)) };
+                let st =
+                    if v.cpu_pct < 0.05 { th.fg(th.p.faint) } else { th.cell_value(v.cpu_pct / 100.0, &th.heat, true) };
                 (v.cpu.clone(), st)
             }
             "MEM%" => {
-                let st = if v.mem_pct < 0.05 { th.fg(th.p.faint) } else { th.fg(th.cool.at(v.mem_pct / 100.0)) };
+                let st = if v.mem_pct < 0.05 {
+                    th.fg(th.p.faint)
+                } else {
+                    th.cell_value(v.mem_pct / 100.0, &th.cool, false)
+                };
                 (v.mem.clone(), st)
             }
             "RSS" => (v.rss.clone(), th.fg(th.p.text)),
-            "GPU" => (truncate(&v.gpus, c.w as usize, th.g.ellipsis), th.bold(th.p.ok)),
+            "GPU" => (truncate(&v.gpus, c.w as usize, th.g.ellipsis), th.bold(th.p.gpu)),
             "GPU%" => match &v.gpu_util {
-                Some((t, u)) => (t.clone(), th.bold(th.heat.at(u / 100.0))),
+                Some((t, u)) => (t.clone(), th.cell_value(u / 100.0, &th.heat, true)),
                 None => ("-".into(), th.fg(th.p.faint)),
             },
             "VRAM" => match &v.vram {

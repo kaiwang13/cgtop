@@ -137,7 +137,7 @@ pub fn row(buf: &mut Buffer, cx: &Ctx, h: &HostState, f: &RowFmt, x: i32, y: i32
             bar(buf, th, x + c, y, f.b, frac, grad);
         }
         let px = if f.b > 0 { x + c + f.b + 1 } else { x + c };
-        let pst = frac.map(|v| th.bold(grad.at(v))).unwrap_or_else(|| th.fg(th.p.faint));
+        let pst = frac.map(|v| th.value(v, grad)).unwrap_or_else(|| th.fg(th.p.faint));
         text(buf, px, y, &fmt_pct(frac), pst, 4);
     }
     if !f.gpu {

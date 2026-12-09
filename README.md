@@ -104,18 +104,32 @@ this machine without SSH. Hosts given by IP are titled with their real hostname.
 
 ## Customising the look
 
-The look is pure configuration. Pick a preset with `--theme dark|light` or in
-`config.toml`, and override any colour or the bar glyph there. All of these are
-optional:
+The default look uses colour only where it means something:
+
+* **Blue is load** (CPU, GPU utilisation): one colour, brighter = busier. A fully
+  busy GPU is normal, so it never turns red.
+* **Violet is memory** (RAM, `/dev/shm`, VRAM). It turns **amber from 85 %** and
+  **red from 95 %**, when jobs are about to run out.
+* Green marks idle GPUs and healthy servers; amber and red mark stale or offline
+  servers and errors. Everything else is neutral grey.
+* History sparklines are faded, so the current values stand out.
+
+`--theme light` adapts it to light terminals, and `--theme classic` brings back the
+1.0 colours exactly. In `config.toml` you can pick a preset and override any colour,
+the gauge style or the alert thresholds. All of these are optional:
 
 ```toml
 [theme]
-preset = "light"                        # dark (default) | light
-bar = "█"                               # glyph of bar cells (default "▆")
-accent = "#ff9e64"                      # text muted faint border accent ok warn err vram track panel ink
-load = ["#2ac3de", "#ff007c"]           # CPU/GPU gauge gradient, low → high (2+ colours)
-capacity = ["#9d7cd8", "#ff9e64"]       # MEM/SHM/VRAM gauge gradient
-series = ["#7aa2f7", "#9ece6a"]         # per-GPU curve colours (cycled)
+preset = "dark"                   # dark (default) | light | classic
+gauges = "solid"                  # solid: one colour per gauge | gradient: colour along it
+warn_at = 85                      # memory gauges turn amber from here (%) …
+err_at = 95                       # … and red from here
+bar = "█"                         # glyph of gauge cells (default "▆")
+accent = "#ff9e64"                # any role: text muted faint border accent label ok warn err
+                                  #   gpu vram track panel note ink sel_bg sel_fg
+load = ["#2ac3de"]                # CPU/GPU gauges, low → high (one colour = uniform)
+capacity = ["#9d7cd8", "#c0a7ff"] # MEM/SHM/VRAM gauges
+series = ["#7aa2f7", "#9ece6a"]   # per-GPU curve colours (cycled)
 ```
 
 Every colour on screen comes from one of these roles, so a new house style is
@@ -132,7 +146,7 @@ collection or interpretation.
 | GPU row | index · utilisation bar, % and **history** · VRAM bar, used/total and **history** · temperature · power |
 | `util 1m` / `vram 1m` | how much time the history sparklines cover (each cell averages a few samples) |
 | GPU charts | one curve per GPU, colours match the `0 1 2 …` legend |
-| colours | load (CPU, GPU): teal → green → amber → red · capacity (MEM, SHM, VRAM): blue → purple → red |
+| colours | blue = load (CPU, GPU; brighter = busier) · violet = memory (MEM, SHM, VRAM), amber from 85 %, red from 95 % · history is faded |
 | green GPU index | Idle GPU (util < 10 % and VRAM < 5 %, configurable). Counted per server and in the header. |
 | status | `●` up · `◐` stale (no data for 5 s) · spinner = connecting · `✗` offline, with the reason and a retry countdown |
 
@@ -224,7 +238,7 @@ MAINTAINER="Name <email>" packaging/build-release.sh   # dist/: tarball, .deb, S
  data (what is true)                         presentation (how it looks)
  ──────────────────────────────────────      ─────────────────────────────────────
  src/data/spec, config    what to watch      src/ui/theme    Palette (roles → colours),
- src/data/worker, demo    sessions, leases                   presets, glyphs, gradients
+ src/data/worker, demo    sessions, leases                   gauge style, presets, glyphs
  src/data/protocol        wire format        src/ui/layout   density ladder (geometry)
  src/data/model           host state,        src/ui/draw     bars, sparklines, charts
                           history            src/ui/card, rows, tiles, detail, procs, chrome
@@ -238,7 +252,9 @@ The UI depends on `data::view` and `data::model`, and nothing in `src/data/`
 depends on the UI. To change the style, edit a preset or the `[theme]` config
 (colours) or the renderers (arrangement); data code stays untouched. To check a
 restyle, render every view to ANSI files and compare or `cat` them:
-`CGTOP_SNAPSHOTS=/tmp/snaps cargo test --release --test render -- --ignored`.
+`CGTOP_SNAPSHOTS=/tmp/snaps cargo test --release --test render -- --ignored`
+(`CGTOP_THEME=light` renders another preset; the README images come from the
+same run).
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests and packaging.
 

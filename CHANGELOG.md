@@ -17,8 +17,13 @@
 - GPU rows of a card share one column layout (fixes a 1-cell misalignment).
 - Data and presentation separated: `src/data/` (collection, protocol, model, and a
   view-model of display-ready facts) vs `src/ui/` (theme, layout, renderers).
-- Themes: `--theme dark|light` and a `[theme]` config section to override any colour,
-  gauge gradient, per-GPU series colour or the bar glyph, with no code changes.
+- New default look: neutral greys and one accent; solid gauges where blue is load
+  (brighter = busier) and violet is memory, turning amber from 85 % and red from
+  95 %; faded history so current values stand out; calmer selection and notes.
+  `--theme light` for light terminals, `--theme classic` for the 1.0 colours
+  (unchanged). `[theme]` in config.toml overrides any colour, the gauge style, the
+  alert thresholds or the gauge glyph.
+- The demo simulates steady GPU load with periodic dips, like real training jobs.
 
 ## 1.0.0
 

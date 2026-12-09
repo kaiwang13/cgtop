@@ -1,5 +1,6 @@
-//! Palette, gradients, glyphs and terminal colour-capability handling.
-//! Colours are kept as RGB (bars blend them) and converted per terminal mode.
+//! The look: colours by role, how gauges use colour, glyphs, and terminal
+//! colour-capability handling.  Colours are kept as RGB (gauges blend them) and
+//! converted per terminal mode.
 
 use crate::data::config::ThemeConfig;
 use crate::data::model::Status;
@@ -9,104 +10,202 @@ use std::time::Instant;
 pub type Rgb = (u8, u8, u8);
 
 /// Every colour the UI uses, by role.  Renderers never name a colour directly,
-/// so a different look is a different `Palette` (a preset, or `[theme]` overrides
-/// in config.toml) — no code changes.
+/// so a different look is a different palette (a preset, or `[theme]`
+/// overrides in config.toml): no code changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Palette {
     /// primary text
     pub text: Rgb,
-    /// secondary text: units, labels of values
+    /// secondary text: units, details
     pub muted: Rgb,
     /// tertiary text: placeholders, hints
     pub faint: Rgb,
     pub border: Rgb,
-    /// metric labels, selection, title pill
+    /// selection, key hints, title pill
     pub accent: Rgb,
+    /// metric labels: CPU, MEM, chart titles
+    pub label: Rgb,
     /// up, idle GPU, running process
     pub ok: Rgb,
-    /// stale, warnings
+    /// stale, warnings; solid capacity gauges from `warn_at`
     pub warn: Rgb,
-    /// offline, errors
+    /// offline, errors; solid capacity gauges from `err_at`
     pub err: Rgb,
+    /// GPU indices in the process list
+    pub gpu: Rgb,
     /// VRAM figures in the process list
     pub vram: Rgb,
-    /// empty part of bars
+    /// empty part of gauges
     pub track: Rgb,
     /// header / footer / help background
     pub panel: Rgb,
+    /// footer notes and messages
+    pub note: Rgb,
     /// text on accent backgrounds
     pub ink: Rgb,
-    /// gauge gradient for load (CPU, GPU): (position 0‥1, colour)
+    /// selected list row: background and text
+    pub sel_bg: Rgb,
+    pub sel_fg: Rgb,
+    /// gauge colours for load (CPU, GPU), low → high: (position 0‥1, colour)
     pub load: Vec<(f64, Rgb)>,
-    /// gauge gradient for capacity (MEM, SHM, VRAM)
+    /// gauge colours for capacity (MEM, SHM, VRAM), low → high
     pub capacity: Vec<(f64, Rgb)>,
     /// one colour per GPU in history charts (cycled)
     pub series: Vec<Rgb>,
 }
 
-impl Palette {
-    /// Tokyo-Night-like colours for dark terminals (the default).
+/// How gauges use colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gauges {
+    /// One colour per gauge, from its gradient at the value; capacity gauges
+    /// (MEM, SHM, VRAM) turn `warn` from `warn_at` and `err` from `err_at`
+    /// (fractions).  Numbers stay neutral unless they alert.
+    Solid { warn_at: f64, err_at: f64 },
+    /// Cells coloured along the gradient (calm start, hot end); numbers in the
+    /// colour of their level.  The `classic` look.
+    Gradient,
+}
+
+/// A complete visual style: colours by role, how gauges use them, and the
+/// gauge glyph.  Presets are looks; `[theme]` in config.toml adjusts one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub p: Palette,
+    pub gauges: Gauges,
+    /// glyph of gauge cells; the empty part repeats it in the track colour
+    pub bar: String,
+    /// history sparklines blend this far (0‥1) towards the track colour, so the
+    /// current gauges stand out
+    pub fade: f64,
+}
+
+impl Look {
+    pub const PRESETS: [&str; 3] = ["dark", "light", "classic"];
+
+    /// The default: neutral greys and one blue accent.  Colour means something:
+    /// blue is load (brighter = busier), violet is memory, and amber/red appear
+    /// only when memory runs out or something is wrong.
     pub fn dark() -> Self {
-        Palette {
-            text: (192, 202, 245),
-            muted: (130, 139, 184),
-            faint: (86, 95, 137),
-            border: (59, 66, 97),
-            accent: (122, 162, 247),
-            ok: (158, 206, 106),
-            warn: (224, 175, 104),
-            err: (247, 118, 142),
-            vram: (187, 154, 247),
-            track: (45, 50, 74),
-            panel: (30, 33, 50),
-            ink: (22, 22, 30),
-            load: vec![
-                (0.0, (115, 218, 202)),
-                (0.45, (158, 206, 106)),
-                (0.75, (224, 175, 104)),
-                (1.0, (247, 118, 142)),
-            ],
-            capacity: vec![(0.0, (122, 162, 247)), (0.6, (187, 154, 247)), (1.0, (247, 118, 142))],
-            series: vec![
-                (122, 162, 247),
-                (158, 206, 106),
-                (255, 158, 100),
-                (187, 154, 247),
-                (125, 207, 255),
-                (224, 175, 104),
-                (247, 118, 142),
-                (115, 218, 202),
-            ],
+        Look {
+            p: Palette {
+                text: (214, 219, 227),
+                muted: (139, 148, 160),
+                faint: (98, 106, 118),
+                border: (64, 71, 82),
+                accent: (88, 166, 255),
+                label: (139, 148, 160),
+                ok: (87, 196, 110),
+                warn: (226, 172, 64),
+                err: (240, 98, 92),
+                gpu: (121, 184, 255),
+                vram: (180, 150, 255),
+                track: (50, 56, 66),
+                panel: (26, 30, 37),
+                note: (139, 148, 160),
+                ink: (14, 18, 24),
+                sel_bg: (36, 54, 82),
+                sel_fg: (232, 236, 242),
+                load: vec![(0.0, (52, 110, 200)), (1.0, (121, 184, 255))],
+                capacity: vec![(0.0, (122, 100, 205)), (1.0, (180, 150, 255))],
+                series: vec![
+                    (121, 184, 255),
+                    (108, 204, 140),
+                    (229, 186, 92),
+                    (185, 152, 255),
+                    (86, 204, 210),
+                    (245, 132, 122),
+                    (235, 132, 190),
+                    (240, 152, 82),
+                ],
+            },
+            gauges: Gauges::Solid { warn_at: 0.85, err_at: 0.95 },
+            bar: "▆".into(),
+            fade: 0.4,
         }
     }
 
-    /// Darker inks for light terminal backgrounds.
+    /// The default design with darker inks for light terminal backgrounds.
     pub fn light() -> Self {
-        Palette {
-            text: (40, 44, 64),
-            muted: (88, 96, 128),
-            faint: (140, 146, 170),
-            border: (190, 194, 214),
-            accent: (46, 110, 220),
-            ok: (40, 130, 60),
-            warn: (176, 110, 0),
-            err: (196, 40, 72),
-            vram: (120, 70, 200),
-            track: (222, 225, 236),
-            panel: (233, 235, 243),
-            ink: (255, 255, 255),
-            load: vec![(0.0, (20, 140, 130)), (0.45, (70, 150, 40)), (0.75, (200, 130, 0)), (1.0, (200, 40, 70))],
-            capacity: vec![(0.0, (46, 110, 220)), (0.6, (130, 80, 210)), (1.0, (200, 40, 70))],
-            series: vec![
-                (46, 110, 220),
-                (40, 140, 60),
-                (210, 110, 30),
-                (130, 80, 210),
-                (0, 140, 170),
-                (176, 130, 0),
-                (200, 40, 90),
-                (20, 140, 130),
-            ],
+        Look {
+            p: Palette {
+                text: (31, 35, 40),
+                muted: (88, 96, 105),
+                faint: (138, 146, 156),
+                border: (208, 214, 222),
+                accent: (9, 105, 218),
+                label: (88, 96, 105),
+                ok: (26, 127, 55),
+                warn: (176, 116, 0),
+                err: (207, 34, 46),
+                gpu: (9, 105, 218),
+                vram: (130, 80, 223),
+                track: (226, 230, 236),
+                panel: (241, 243, 246),
+                note: (88, 96, 105),
+                ink: (255, 255, 255),
+                sel_bg: (218, 233, 252),
+                sel_fg: (31, 35, 40),
+                load: vec![(0.0, (120, 175, 240)), (1.0, (9, 95, 205))],
+                capacity: vec![(0.0, (186, 160, 240)), (1.0, (118, 66, 214))],
+                series: vec![
+                    (9, 105, 218),
+                    (26, 127, 55),
+                    (176, 116, 0),
+                    (130, 80, 223),
+                    (27, 124, 131),
+                    (207, 34, 46),
+                    (191, 57, 137),
+                    (188, 76, 0),
+                ],
+            },
+            gauges: Gauges::Solid { warn_at: 0.85, err_at: 0.95 },
+            bar: "▆".into(),
+            fade: 0.4,
+        }
+    }
+
+    /// The 1.0 look: Tokyo-Night colours, gauges coloured along their length.
+    pub fn classic() -> Self {
+        Look {
+            p: Palette {
+                text: (192, 202, 245),
+                muted: (130, 139, 184),
+                faint: (86, 95, 137),
+                border: (59, 66, 97),
+                accent: (122, 162, 247),
+                label: (122, 162, 247),
+                ok: (158, 206, 106),
+                warn: (224, 175, 104),
+                err: (247, 118, 142),
+                gpu: (158, 206, 106),
+                vram: (187, 154, 247),
+                track: (45, 50, 74),
+                panel: (30, 33, 50),
+                note: (224, 175, 104),
+                ink: (22, 22, 30),
+                sel_bg: (122, 162, 247),
+                sel_fg: (22, 22, 30),
+                load: vec![
+                    (0.0, (115, 218, 202)),
+                    (0.45, (158, 206, 106)),
+                    (0.75, (224, 175, 104)),
+                    (1.0, (247, 118, 142)),
+                ],
+                capacity: vec![(0.0, (122, 162, 247)), (0.6, (187, 154, 247)), (1.0, (247, 118, 142))],
+                series: vec![
+                    (122, 162, 247),
+                    (158, 206, 106),
+                    (255, 158, 100),
+                    (187, 154, 247),
+                    (125, 207, 255),
+                    (224, 175, 104),
+                    (247, 118, 142),
+                    (115, 218, 202),
+                ],
+            },
+            gauges: Gauges::Gradient,
+            bar: "▆".into(),
+            fade: 0.0,
         }
     }
 
@@ -114,6 +213,7 @@ impl Palette {
         match name {
             "dark" => Some(Self::dark()),
             "light" => Some(Self::light()),
+            "classic" => Some(Self::classic()),
             _ => None,
         }
     }
@@ -121,37 +221,45 @@ impl Palette {
     /// Preset plus `[theme]` overrides from the config file.
     pub fn from_config(t: &ThemeConfig) -> Result<Self, String> {
         let name = t.preset.as_deref().unwrap_or("dark");
-        let mut p = Self::preset(name).ok_or_else(|| format!("unknown theme preset {name:?} (dark, light)"))?;
+        let mut look = Self::preset(name)
+            .ok_or_else(|| format!("unknown theme preset {name:?} ({})", Self::PRESETS.join(", ")))?;
+        let p = &mut look.p;
         for (slot, value) in [
             (&mut p.text, &t.text),
             (&mut p.muted, &t.muted),
             (&mut p.faint, &t.faint),
             (&mut p.border, &t.border),
             (&mut p.accent, &t.accent),
+            (&mut p.label, &t.label),
             (&mut p.ok, &t.ok),
             (&mut p.warn, &t.warn),
             (&mut p.err, &t.err),
+            (&mut p.gpu, &t.gpu),
             (&mut p.vram, &t.vram),
             (&mut p.track, &t.track),
             (&mut p.panel, &t.panel),
+            (&mut p.note, &t.note),
             (&mut p.ink, &t.ink),
+            (&mut p.sel_bg, &t.sel_bg),
+            (&mut p.sel_fg, &t.sel_fg),
         ] {
             if let Some(v) = value {
                 *slot = hex(v)?;
             }
         }
-        let stops = |list: &Vec<String>| -> Result<Vec<(f64, Rgb)>, String> {
-            if list.len() < 2 {
-                return Err("a gradient needs at least two colours".into());
+        // one colour = a uniform gauge; more = evenly spaced, low → high
+        let stops = |what: &str, list: &Vec<String>| -> Result<Vec<(f64, Rgb)>, String> {
+            match list.len() {
+                0 => Err(format!("{what} needs at least one colour")),
+                1 => Ok(vec![(0.0, hex(&list[0])?)]),
+                n => list.iter().enumerate().map(|(i, c)| Ok((i as f64 / (n - 1) as f64, hex(c)?))).collect(),
             }
-            let n = (list.len() - 1) as f64;
-            list.iter().enumerate().map(|(i, c)| Ok((i as f64 / n, hex(c)?))).collect()
         };
         if let Some(l) = &t.load {
-            p.load = stops(l)?;
+            p.load = stops("load", l)?;
         }
         if let Some(c) = &t.capacity {
-            p.capacity = stops(c)?;
+            p.capacity = stops("capacity", c)?;
         }
         if let Some(s) = &t.series {
             p.series = s.iter().map(|c| hex(c)).collect::<Result<_, _>>()?;
@@ -159,7 +267,37 @@ impl Palette {
                 return Err("series needs at least one colour".into());
             }
         }
-        Ok(p)
+        if let Some(b) = &t.bar {
+            if crate::util::width(b) != 1 {
+                return Err(format!("bar = {b:?}: expected one single-width glyph"));
+            }
+            look.bar = b.clone();
+        }
+        let solid = match t.gauges.as_deref() {
+            None => matches!(look.gauges, Gauges::Solid { .. }),
+            Some("solid") => true,
+            Some("gradient") => false,
+            Some(other) => return Err(format!("gauges = {other:?}: expected \"solid\" or \"gradient\"")),
+        };
+        look.gauges = if solid {
+            let (warn0, err0) = match look.gauges {
+                Gauges::Solid { warn_at, err_at } => (warn_at, err_at),
+                Gauges::Gradient => (0.85, 0.95),
+            };
+            let pct = |v: Option<f64>, what: &str, default: f64| match v {
+                None => Ok(default),
+                Some(v) if (0.0..=100.0).contains(&v) => Ok(v / 100.0),
+                Some(v) => Err(format!("{what} = {v}: expected a percentage 0‥100")),
+            };
+            let (warn_at, err_at) = (pct(t.warn_at, "warn_at", warn0)?, pct(t.err_at, "err_at", err0)?);
+            if warn_at > err_at {
+                return Err(format!("warn_at ({:.0}) must not exceed err_at ({:.0})", warn_at * 100.0, err_at * 100.0));
+            }
+            Gauges::Solid { warn_at, err_at }
+        } else {
+            Gauges::Gradient
+        };
+        Ok(look)
     }
 }
 
@@ -300,8 +438,13 @@ pub struct Gradient {
 }
 
 impl Gradient {
+    /// Colour ramp through `stops` (position 0‥1, colour); one stop = one colour.
     pub fn new(stops: &[(f64, Rgb)]) -> Self {
         let n = 65;
+        if stops.len() < 2 {
+            let c = stops.first().map_or((128, 128, 128), |s| s.1);
+            return Gradient { lut: vec![c; n] };
+        }
         let lut = (0..n)
             .map(|i| {
                 let t = i as f64 / (n - 1) as f64;
@@ -321,6 +464,36 @@ impl Gradient {
         }
         let i = ((t.min(1.0)) * (self.lut.len() - 1) as f64).round() as usize;
         self.lut[i]
+    }
+}
+
+/// Colours of one kind of gauge: load (CPU, GPU) or capacity (MEM, SHM, VRAM).
+pub struct Meter {
+    grad: Gradient,
+    /// one colour per gauge (else coloured along the gauge)
+    pub solid: bool,
+    /// (from, colour), ascending: a level takes the colour of the last one it reaches
+    alerts: Vec<(f64, Rgb)>,
+}
+
+impl Meter {
+    fn new(stops: &[(f64, Rgb)], solid: bool, alerts: Vec<(f64, Rgb)>) -> Self {
+        Meter { grad: Gradient::new(stops), solid, alerts }
+    }
+
+    /// Alert colour once level `t` (0‥1) reaches a threshold.
+    pub fn alert(&self, t: f64) -> Option<Rgb> {
+        self.alerts.iter().rev().find(|(from, _)| t >= *from).map(|&(_, c)| c)
+    }
+
+    /// Colour of level `t` (0‥1): sparklines, per-core strips, chart fills.
+    pub fn at(&self, t: f64) -> Rgb {
+        self.alert(t).unwrap_or_else(|| self.grad.at(t))
+    }
+
+    /// Colour of cell `i` of a `w`-cell gauge showing `frac`.
+    pub fn cell(&self, i: i32, w: i32, frac: f64) -> Rgb {
+        if self.solid { self.at(frac) } else { self.grad.at(i as f64 / (w - 1).max(1) as f64) }
     }
 }
 
@@ -391,30 +564,33 @@ pub const ROW_LEVELS: f64 = 6.0;
 pub struct Theme {
     /// colours by role
     pub p: Palette,
-    /// glyph of bar cells (and of their empty track in colour modes)
+    pub gauges: Gauges,
+    /// glyph of gauge cells, and of their empty track in colour modes
     pub bar: String,
+    pub bar_empty: String,
     pub mode: ColorMode,
     pub ascii: bool,
     pub g: &'static Glyphs,
-    /// compute load: teal → green → amber → red
-    pub heat: Gradient,
-    /// capacity: blue → purple → red
-    pub cool: Gradient,
-    /// blend the last bar cell (sub-cell precision) — needs ≥256 colours
+    /// load gauges: CPU, GPU
+    pub heat: Meter,
+    /// capacity gauges: MEM, SHM, VRAM
+    pub cool: Meter,
+    /// blend the last gauge cell (sub-cell precision) — needs ≥256 colours
     pub blend: bool,
-    pub bar_empty: String,
+    /// see [`Look::fade`]
+    pub fade: f64,
     started: Instant,
 }
 
 impl Theme {
-    /// Default look: the `dark` palette and the built-in glyphs.
+    /// The default look (`dark`) with the built-in glyphs.
     pub fn new(mode: ColorMode, ascii: bool) -> Self {
-        Self::with(mode, ascii, Palette::dark(), None)
+        Self::with(mode, ascii, Look::dark())
     }
 
-    pub fn with(mode: ColorMode, ascii: bool, p: Palette, bar: Option<String>) -> Self {
+    pub fn with(mode: ColorMode, ascii: bool, look: Look) -> Self {
         let g: &'static Glyphs = if ascii { &ASCII } else { &UNICODE };
-        let bar = bar.filter(|b| crate::util::width(b) == 1).unwrap_or_else(|| g.bar.to_string());
+        let bar = if ascii || crate::util::width(&look.bar) != 1 { g.bar.to_string() } else { look.bar };
         let bar_empty = if ascii {
             ".".to_string()
         } else if mode == ColorMode::Mono {
@@ -422,16 +598,23 @@ impl Theme {
         } else {
             bar.clone()
         };
+        let solid = matches!(look.gauges, Gauges::Solid { .. });
+        let alerts = match look.gauges {
+            Gauges::Solid { warn_at, err_at } => vec![(warn_at, look.p.warn), (err_at, look.p.err)],
+            Gauges::Gradient => Vec::new(),
+        };
         Theme {
             mode,
             ascii,
             g,
-            heat: Gradient::new(&p.load),
-            cool: Gradient::new(&p.capacity),
+            heat: Meter::new(&look.p.load, solid, Vec::new()),
+            cool: Meter::new(&look.p.capacity, solid, alerts),
             blend: !ascii && matches!(mode, ColorMode::True | ColorMode::C256),
             bar,
             bar_empty,
-            p,
+            gauges: look.gauges,
+            fade: look.fade.clamp(0.0, 1.0),
+            p: look.p,
             started: Instant::now(),
         }
     }
@@ -456,6 +639,59 @@ impl Theme {
 
     pub fn bold(&self, rgb: Rgb) -> Style {
         Style::new().fg(self.c(rgb)).add_modifier(Modifier::BOLD)
+    }
+
+    /// Colour of a history sample: `rgb` faded towards the track colour.
+    pub fn faded(&self, rgb: Rgb) -> Rgb {
+        if self.fade <= 0.0 {
+            return rgb;
+        }
+        let mix = |c: u8, t: u8| (c as f64 + (t as f64 - c as f64) * self.fade).round() as u8;
+        (mix(rgb.0, self.p.track.0), mix(rgb.1, self.p.track.1), mix(rgb.2, self.p.track.2))
+    }
+
+    /// Metric labels: CPU, MEM, chart titles.
+    pub fn label(&self) -> Style {
+        self.bold(self.p.label)
+    }
+
+    /// A number shown with its gauge ("56%"): the colour of its level, or, with
+    /// solid gauges, neutral unless it alerts.
+    pub fn value(&self, frac: f64, m: &Meter) -> Style {
+        if m.solid { self.bold(m.alert(frac).unwrap_or(self.p.text)) } else { self.bold(m.at(frac)) }
+    }
+
+    /// A number in a table cell; `strong` = bold with gradient gauges.
+    pub fn cell_value(&self, frac: f64, m: &Meter, strong: bool) -> Style {
+        match (m.solid, m.alert(frac)) {
+            (true, Some(c)) => self.bold(c),
+            (true, None) => self.fg(self.p.text),
+            (false, _) if strong => self.bold(m.at(frac)),
+            (false, _) => self.fg(m.at(frac)),
+        }
+    }
+
+    /// The selected row of a list.
+    pub fn selected(&self) -> Style {
+        if self.mode == ColorMode::Mono {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            self.bold(self.p.sel_fg).bg(self.c(self.p.sel_bg))
+        }
+    }
+
+    /// Help legend of the two kinds of gauges: (labels, meaning, colours).
+    pub fn legend(&self) -> [(&'static str, String, &Meter); 2] {
+        let (load, capacity) = match self.gauges {
+            Gauges::Gradient => {
+                ("load: teal > green > amber > red".to_string(), "capacity: blue > purple > red".to_string())
+            }
+            Gauges::Solid { warn_at, err_at } => (
+                "load: brighter = busier".to_string(),
+                format!("capacity: amber from {:.0}%, red from {:.0}%", warn_at * 100.0, err_at * 100.0),
+            ),
+        };
+        [("CPU  GPU", load, &self.heat), ("MEM  SHM  VRAM", capacity, &self.cool)]
     }
 
     /// Panel background (header/footer/help) — only where it renders well.
@@ -506,34 +742,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palettes_and_overrides() {
+    fn presets_and_overrides() {
         assert_eq!(hex("#7aa2f7"), Ok((122, 162, 247)));
         assert!(hex("#12345").is_err() && hex("zzzzzz").is_err());
+        for name in Look::PRESETS {
+            assert!(Look::preset(name).is_some(), "{name}");
+        }
         let t = ThemeConfig {
             preset: Some("light".into()),
             accent: Some("#ff0000".into()),
+            sel_bg: Some("#010203".into()),
             load: Some(vec!["#000000".into(), "#ffffff".into()]),
+            capacity: Some(vec!["#336699".into()]),
+            bar: Some("█".into()),
+            warn_at: Some(70.0),
             ..Default::default()
         };
-        let p = Palette::from_config(&t).unwrap();
-        assert_eq!((p.accent, p.ok), ((255, 0, 0), Palette::light().ok));
-        assert_eq!(p.load, vec![(0.0, (0, 0, 0)), (1.0, (255, 255, 255))]);
-        assert!(Palette::from_config(&ThemeConfig { preset: Some("neon".into()), ..Default::default() }).is_err());
-        let th = Theme::with(ColorMode::True, false, Palette::dark(), Some("█".into()));
-        assert_eq!((th.bar.as_str(), th.bar_empty.as_str()), ("█", "█"));
+        let l = Look::from_config(&t).unwrap();
+        assert_eq!((l.p.accent, l.p.sel_bg, l.p.ok), ((255, 0, 0), (1, 2, 3), Look::light().p.ok));
+        assert_eq!(l.p.load, vec![(0.0, (0, 0, 0)), (1.0, (255, 255, 255))]);
+        assert_eq!(l.p.capacity, vec![(0.0, (0x33, 0x66, 0x99))]);
+        assert_eq!((l.bar.as_str(), l.gauges), ("█", Gauges::Solid { warn_at: 0.7, err_at: 0.95 }));
+        let classic = Look::from_config(&ThemeConfig { preset: Some("classic".into()), ..Default::default() });
+        assert_eq!(classic.unwrap(), Look::classic());
+        let to_solid =
+            ThemeConfig { preset: Some("classic".into()), gauges: Some("solid".into()), ..Default::default() };
+        assert_eq!(Look::from_config(&to_solid).unwrap().gauges, Gauges::Solid { warn_at: 0.85, err_at: 0.95 });
+        for bad in [
+            ThemeConfig { preset: Some("neon".into()), ..Default::default() },
+            ThemeConfig { gauges: Some("rainbow".into()), ..Default::default() },
+            ThemeConfig { warn_at: Some(96.0), ..Default::default() },
+            ThemeConfig { err_at: Some(120.0), ..Default::default() },
+            ThemeConfig { bar: Some("██".into()), ..Default::default() },
+            ThemeConfig { load: Some(vec![]), ..Default::default() },
+        ] {
+            assert!(Look::from_config(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn solid_gauges_alert_only_on_capacity() {
+        let th = Theme::new(ColorMode::True, false);
+        let p = &th.p;
+        // load never alerts: a busy GPU is not a problem
+        assert_eq!(th.heat.alert(1.0), None);
+        assert_eq!(th.value(1.0, &th.heat), th.bold(p.text));
+        // capacity: violet, then amber from 85 %, red from 95 %
+        assert_eq!(th.cool.at(0.5), Gradient::new(&p.capacity).at(0.5));
+        assert_eq!((th.cool.at(0.85), th.cool.at(0.97)), (p.warn, p.err));
+        assert_eq!(th.value(0.9, &th.cool), th.bold(p.warn));
+        assert_eq!(th.cell_value(0.2, &th.cool, true), th.fg(p.text));
+        // one colour per gauge, whatever the cell
+        assert_eq!(th.cool.cell(0, 20, 0.9), th.cool.cell(19, 20, 0.9));
+        // classic: coloured along the gauge, numbers in the colour of their level
+        let classic = Theme::with(ColorMode::True, false, Look::classic());
+        assert_ne!(classic.cool.cell(0, 20, 0.9), classic.cool.cell(19, 20, 0.9));
+        assert_eq!(classic.cool.alert(1.0), None);
+        assert_eq!(classic.value(0.3, &classic.heat), classic.bold(classic.heat.at(0.3)));
+        // history fades so the current gauge stands out; classic does not fade
+        assert_ne!(th.faded(p.accent), p.accent);
+        assert_eq!(classic.faded(classic.p.accent), classic.p.accent);
+        // ASCII keeps ASCII gauges whatever the look says
+        assert_eq!(Theme::with(ColorMode::True, true, Look::dark()).bar, "#");
     }
 
     #[test]
     fn colour_mapping() {
         assert_eq!(rgb256((0, 0, 0)), 16);
         assert_eq!(rgb256((255, 255, 255)), 231);
-        let p = Palette::dark();
-        assert_eq!(rgb16(p.ok), Color::LightGreen);
-        assert_eq!(rgb16(p.err), Color::LightRed);
-        assert_eq!(rgb16(p.warn), Color::LightYellow);
+        for p in [Look::classic().p, Look::dark().p] {
+            assert_eq!(rgb16(p.err), Color::LightRed);
+            assert_eq!(rgb16(p.warn), Color::LightYellow);
+            assert!(matches!(rgb16(p.ok), Color::LightGreen | Color::Green));
+        }
         let g = Gradient::new(&[(0.0, (0, 0, 0)), (1.0, (200, 100, 0))]);
         assert_eq!(g.at(0.0), (0, 0, 0));
         assert_eq!(g.at(1.0), (200, 100, 0));
         assert_eq!(g.at(f64::NAN), (0, 0, 0));
+        assert_eq!(Gradient::new(&[(0.0, (9, 9, 9))]).at(0.7), (9, 9, 9));
     }
 }

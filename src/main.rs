@@ -6,7 +6,7 @@ use cgtop::data::model::Conn;
 use cgtop::data::spec::{self, HostSpec};
 use cgtop::data::worker::{Sink, Workers};
 use cgtop::data::{collector, demo};
-use cgtop::ui::theme::{ColorMode, Palette, Theme, detect_mode};
+use cgtop::ui::theme::{ColorMode, Look, Theme, detect_mode};
 use cgtop::ui::{self, layout::ViewMode};
 use cgtop::{logf, logx, snapshot, term};
 use clap::Parser;
@@ -72,8 +72,9 @@ struct Cli {
     /// Colour mode [default: auto]
     #[arg(long, value_parser = ["auto", "truecolor", "256", "16", "none"])]
     color: Option<String>,
-    /// Colour theme preset; any colour can be overridden in [theme] of the config
-    #[arg(long, value_parser = ["dark", "light"])]
+    /// Look: dark (default), light, or classic (the 1.0 colours); [theme] in the
+    /// config overrides any colour
+    #[arg(long, value_parser = ["dark", "light", "classic"])]
     theme: Option<String>,
     /// ASCII-only glyphs (unusual fonts / terminals)
     #[arg(long)]
@@ -174,12 +175,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     } else {
         detect_mode(&color)
     };
-    let mut look = fc.theme.clone();
+    let mut tc = fc.theme.clone();
     if let Some(preset) = &cli.theme {
-        look.preset = Some(preset.clone());
+        tc.preset = Some(preset.clone());
     }
-    let palette = Palette::from_config(&look).map_err(|e| anyhow!("[theme] in config: {e}"))?;
-    let theme = Theme::with(mode, cli.ascii || fc.ascii.unwrap_or(false), palette, look.bar.clone());
+    let look = Look::from_config(&tc).map_err(|e| anyhow!("[theme] in config: {e}"))?;
+    let theme = Theme::with(mode, cli.ascii || fc.ascii.unwrap_or(false), look);
     if !cli.once && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         bail!("needs an interactive terminal (use --once for a one-shot snapshot)");
     }

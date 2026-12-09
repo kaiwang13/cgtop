@@ -8,7 +8,7 @@ use crate::data::config::Settings;
 use crate::data::model::{HostState, Status};
 use crate::data::protocol::GpuStat;
 use crate::data::view;
-use crate::ui::theme::{Gradient, Rgb, Theme};
+use crate::ui::theme::{Meter, Rgb, Theme};
 use crate::util::{fmt_dur, fmt_pct, truncate, truncate_middle, width, wrap};
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
@@ -195,10 +195,10 @@ pub fn card(
     let pick = |d: &[String]| -> String {
         if rw == 0 { String::new() } else { d.iter().find(|t| width(t) as i32 <= rw).cloned().unwrap_or_default() }
     };
-    let metric = |buf: &mut Buffer, yy: i32, label: &str, frac: Option<f64>, grad: &Gradient, txt: &str| {
-        text(buf, ix, yy, label, th.bold(th.p.accent), 3);
+    let metric = |buf: &mut Buffer, yy: i32, label: &str, frac: Option<f64>, grad: &Meter, txt: &str| {
+        text(buf, ix, yy, label, th.label(), 3);
         bar(buf, th, ix + 4, yy, bw, frac, grad);
-        let pst = frac.map(|fr| th.bold(grad.at(fr))).unwrap_or_else(|| th.fg(th.p.faint));
+        let pst = frac.map(|fr| th.value(fr, grad)).unwrap_or_else(|| th.fg(th.p.faint));
         text(buf, ix + 5 + bw, yy, &fmt_pct(frac), pst, 4);
         if rw > 0 && !txt.is_empty() {
             text_right(buf, ix + iw, yy, txt, th.fg(th.p.muted));
@@ -333,7 +333,7 @@ fn gpu_row(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, g: &GpuStat, x: 
     let mut px = x + 3;
     bar(buf, th, px, y, c.ub, uf, &th.heat);
     px += c.ub;
-    let ust = uf.map(|u| th.bold(th.heat.at(u))).unwrap_or_else(|| th.fg(th.p.faint));
+    let ust = uf.map(|u| th.value(u, &th.heat)).unwrap_or_else(|| th.fg(th.p.faint));
     text(buf, px, y, &format!(" {}", fmt_pct(uf)), ust, 5);
     px += 5;
     if c.us > 0 {
@@ -454,7 +454,7 @@ fn gpu_chart(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32, 
     let hists = if mem { &h.gpu_mem_hist } else { &h.gpu_hist };
     let span = format!("last {}", fmt_dur((w as f64 * 2.0 * cx.s.interval) as u64));
     let legend_end = x + w - width(&span) as i32 - 1;
-    let mut lx = text(buf, x, y, if mem { "VRAM %" } else { "GPU util %" }, th.bold(th.p.accent), w) + 1;
+    let mut lx = text(buf, x, y, if mem { "VRAM %" } else { "GPU util %" }, th.label(), w) + 1;
     for i in 0..hists.len() {
         let s = i.to_string();
         if lx + s.len() as i32 > legend_end {
@@ -473,7 +473,7 @@ fn area_panel(
     cx: &Ctx,
     label: &str,
     hist: &VecDeque<f32>,
-    grad: &Gradient,
+    grad: &Meter,
     x: i32,
     y: i32,
     w: i32,
@@ -481,8 +481,8 @@ fn area_panel(
 ) {
     let th = cx.th;
     let cur = hist.back().copied().unwrap_or(0.0) as f64;
-    let lx = text(buf, x, y, label, th.bold(th.p.accent), 3);
-    text(buf, lx + 1, y, &format!("{cur:.0}%"), th.bold(grad.at(cur / 100.0)), 5);
+    let lx = text(buf, x, y, label, th.label(), 3);
+    text(buf, lx + 1, y, &format!("{cur:.0}%"), th.value(cur / 100.0, grad), 5);
     let span = format!("last {}", fmt_dur((w as f64 * cx.s.interval) as u64));
     text_right(buf, x + w, y, &span, th.fg(th.p.faint));
     graph(buf, th, x, y + 1, w, ht - 1, hist, grad);
@@ -519,14 +519,14 @@ pub fn compact(buf: &mut Buffer, cx: &Ctx, h: &HostState, x: i32, y: i32, w: i32
         [("CPU", f.cpu.map(|c| c / 100.0), &th.heat), ("MEM", f.mem_frac(), &th.cool), ("SHM", f.shm_frac(), &th.cool)];
     for (i, (label, frac, grad)) in metrics.iter().enumerate() {
         let sx = ix + i as i32 * (seg + 2);
-        text(buf, sx, top, label, th.bold(th.p.accent), 3);
+        text(buf, sx, top, label, th.label(), 3);
         let px = if b >= 2 {
             bar(buf, th, sx + 4, top, b, *frac, grad);
             sx + 5 + b
         } else {
             sx + 4
         };
-        let pst = frac.map(|fr| th.bold(grad.at(fr))).unwrap_or_else(|| th.fg(th.p.faint));
+        let pst = frac.map(|fr| th.value(fr, grad)).unwrap_or_else(|| th.fg(th.p.faint));
         text(buf, px, top, &fmt_pct(*frac), pst, 4);
     }
     if f.gpus.is_empty() {
@@ -571,7 +571,7 @@ fn compact_gpu(buf: &mut Buffer, cx: &Ctx, h: &HostState, k: usize, x: i32, y: i
     let mut c = x + 3;
     bar(buf, th, c, y, ub, uf, &th.heat);
     c += ub;
-    let ust = uf.map(|u| th.bold(th.heat.at(u))).unwrap_or_else(|| th.fg(th.p.faint));
+    let ust = uf.map(|u| th.value(u, &th.heat)).unwrap_or_else(|| th.fg(th.p.faint));
     text(buf, c, y, &format!(" {}", fmt_pct(uf)), ust, 5);
     c += 5;
     if s > 0 {

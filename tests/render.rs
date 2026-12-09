@@ -7,7 +7,7 @@ use cgtop::data::demo::{self, Sim};
 use cgtop::data::model::HostState;
 use cgtop::data::spec::HostSpec;
 use cgtop::data::worker::HostEvent;
-use cgtop::ui::theme::{ColorMode, Theme};
+use cgtop::ui::theme::{ColorMode, Look, Theme};
 use cgtop::ui::{self, layout::ViewMode};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -164,32 +164,65 @@ fn details_show_the_card_with_processes_below() {
     assert!(render(&mut a, 160, 50).contains("enter details"));
 }
 
+/// Look for snapshots: the preset named by `CGTOP_THEME`, else the default.
+fn snapshot_theme(mode: ColorMode, ascii: bool) -> Theme {
+    match std::env::var("CGTOP_THEME") {
+        Ok(name) => Theme::with(mode, ascii, Look::preset(&name).expect("unknown CGTOP_THEME preset")),
+        Err(_) => Theme::new(mode, ascii),
+    }
+}
+
 /// Dev tool: render every view to ANSI files for visual review or before/after
-/// comparison of style changes.  `CGTOP_SNAPSHOTS=dir cargo test --test render -- --ignored`
+/// comparison of style changes:
+/// `CGTOP_SNAPSHOTS=dir [CGTOP_THEME=preset] cargo test --test render -- --ignored`
 #[test]
 #[ignore = "writes snapshot files; set CGTOP_SNAPSHOTS=dir"]
 fn dump_snapshots() {
     let dir = std::env::var("CGTOP_SNAPSHOTS").expect("CGTOP_SNAPSHOTS=dir");
     std::fs::create_dir_all(&dir).unwrap();
+    let shot = |a: &mut App, w: u16, h: u16, name: String| {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        ui::draw(a, &mut buf, area, Instant::now());
+        std::fs::write(format!("{dir}/{name}.ans"), cgtop::snapshot::ansi(&buf)).unwrap();
+    };
     for &(n, w, h) in &[(5, 190, 50), (5, 120, 30), (5, 80, 24), (40, 200, 50), (400, 200, 50)] {
         for view in ViewMode::ALL {
             let mut a = app_with(n, ColorMode::True, view, 150);
-            let area = Rect::new(0, 0, w, h);
-            let mut buf = Buffer::empty(area);
-            ui::draw(&mut a, &mut buf, area, Instant::now());
-            let name = format!("{dir}/n{n}_{w}x{h}_{}.ans", view.name());
-            std::fs::write(name, cgtop::snapshot::ansi(&buf)).unwrap();
+            a.theme = snapshot_theme(ColorMode::True, false);
+            shot(&mut a, w, h, format!("n{n}_{w}x{h}_{}", view.name()));
         }
     }
-    for (label, zoom, help) in [("zoom", true, false), ("help", false, true)] {
-        let mut a = app_with(5, ColorMode::True, ViewMode::Auto, 150);
-        a.help = help;
-        if zoom {
-            a.open_detail(0);
+    let modes = [
+        (ColorMode::True, false, ""),
+        (ColorMode::C256, false, "_256"),
+        (ColorMode::C16, false, "_16"),
+        (ColorMode::Mono, false, "_mono"),
+        (ColorMode::True, true, "_ascii"),
+    ];
+    for (mode, ascii, suffix) in modes {
+        for (label, zoom, help) in [("zoom", true, false), ("help", false, true), ("cards", false, false)] {
+            let mut a = app_with(5, mode, ViewMode::Auto, 150);
+            a.theme = snapshot_theme(mode, ascii);
+            a.help = help;
+            if zoom {
+                a.open_detail(0);
+            }
+            shot(&mut a, 160, 45, format!("{label}_160x45{suffix}"));
         }
-        let area = Rect::new(0, 0, 160, 45);
-        let mut buf = Buffer::empty(area);
-        ui::draw(&mut a, &mut buf, area, Instant::now());
-        std::fs::write(format!("{dir}/{label}_160x45.ans"), cgtop::snapshot::ansi(&buf)).unwrap();
+    }
+    // README images (docs/*.png): demo servers only
+    let readme = |n: usize| {
+        let mut a = app_with(n, ColorMode::True, ViewMode::Auto, 150);
+        a.hosts.pop(); // the still-connecting wide-name host is for tests
+        a.theme = snapshot_theme(ColorMode::True, false);
+        a
+    };
+    shot(&mut readme(6), 172, 48, "readme_overview".into());
+    let mut a = readme(6);
+    a.open_detail(0);
+    shot(&mut a, 160, 45, "readme_details".into());
+    for n in [12, 40, 120, 400] {
+        shot(&mut readme(n), 200, 50, format!("readme_scale_{n}"));
     }
 }
