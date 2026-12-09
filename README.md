@@ -44,8 +44,12 @@ and the processes using the server are listed right below:
 
 * The list shows the busiest processes by CPU and by memory, plus **every process
   using a GPU**: which GPUs it uses (`0-3`), its SM utilisation (GPU%) and its VRAM,
-  read from NVML. It is sorted from highest usage down, and `s` cycles
-  CPU → memory → GPU% → VRAM → PID.
+  read from NVML. It is sorted from highest usage down.
+* **Click any column header to sort by it** (memory, GPU%, VRAM, GPU, user,
+  command, …) and click it again to reverse the order; ▼/▲ in the header shows
+  the direction. Processes without a value (no GPU, no VRAM) stay at the bottom
+  either way. From the keyboard, `s` cycles CPU → memory → GPU% → VRAM → PID and
+  `i` inverts.
 * `↑↓` / `PgUp` `PgDn` / `Home` `End` scroll. The selection follows its process as
   the list re-sorts. `←→` switch to the neighbouring server; `Esc` goes back.
 * On a short terminal the card gives up its charts first, so at least five
@@ -163,7 +167,7 @@ collection or interpretation.
 | arrows, `hjkl` | move the selection |
 | `Enter` | details of the selected server: history, processes below (`Esc` to go back) |
 | `v` | view: auto, cards, compact, rows, tiles |
-| `s` | sort servers: config, name, cpu, gpu (idle first), vram (free first); in details: sort the processes |
+| `s` | sort servers: config, name, cpu, gpu (idle first), vram (free first); in details: sort the processes (`i` inverts) |
 | `p` | pause the display |
 | `r` | reconnect now |
 | `Ctrl-Z` | suspend |
@@ -171,7 +175,7 @@ collection or interpretation.
 | `?` | help and legend |
 
 **Mouse:** click a server to select it and double-click it for its details. In
-the details, click a column header to sort and a process to select it. The wheel
+the details, click a column header to sort by it (again to reverse) and a process to select it. The wheel
 scrolls, and the key hints in the footer are buttons. Most terminals still select
 text with Shift held; `--no-mouse` (or `mouse = false`) turns the mouse off.
 

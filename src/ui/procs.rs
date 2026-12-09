@@ -20,20 +20,21 @@ struct Col {
     right: bool,
     /// dropped first on narrow terminals: higher = less important (0 = always)
     prio: u8,
-    sort: Option<ProcSort>,
+    /// what a click on the header sorts by
+    sort: ProcSort,
 }
 
 const COLS: [Col; 10] = [
-    Col { name: "PID", w: 7, right: true, prio: 0, sort: Some(ProcSort::Pid) },
-    Col { name: "USER", w: 9, right: false, prio: 1, sort: None },
-    Col { name: "S", w: 1, right: false, prio: 5, sort: None },
-    Col { name: "THR", w: 4, right: true, prio: 6, sort: None },
-    Col { name: "CPU%", w: 6, right: true, prio: 0, sort: Some(ProcSort::Cpu) },
-    Col { name: "MEM%", w: 5, right: true, prio: 4, sort: None },
-    Col { name: "RSS", w: 6, right: true, prio: 2, sort: Some(ProcSort::Mem) },
-    Col { name: "GPU", w: 7, right: false, prio: 3, sort: None },
-    Col { name: "GPU%", w: 5, right: true, prio: 1, sort: Some(ProcSort::Gpu) },
-    Col { name: "VRAM", w: 6, right: true, prio: 1, sort: Some(ProcSort::Vram) },
+    Col { name: "PID", w: 7, right: true, prio: 0, sort: ProcSort::Pid },
+    Col { name: "USER", w: 9, right: false, prio: 1, sort: ProcSort::User },
+    Col { name: "S", w: 1, right: false, prio: 5, sort: ProcSort::State },
+    Col { name: "THR", w: 4, right: true, prio: 6, sort: ProcSort::Threads },
+    Col { name: "CPU%", w: 6, right: true, prio: 0, sort: ProcSort::Cpu },
+    Col { name: "MEM%", w: 5, right: true, prio: 4, sort: ProcSort::Mem },
+    Col { name: "RSS", w: 6, right: true, prio: 2, sort: ProcSort::Mem },
+    Col { name: "GPU", w: 7, right: false, prio: 3, sort: ProcSort::GpuId },
+    Col { name: "GPU%", w: 5, right: true, prio: 1, sort: ProcSort::Gpu },
+    Col { name: "VRAM", w: 6, right: true, prio: 1, sort: ProcSort::Vram },
 ];
 
 /// Columns that fit in `w`, keeping at least 20 cells for the command.
@@ -53,7 +54,7 @@ pub fn prepare(app: &mut App, vis: usize) -> String {
     let (sel, sel_pid, offset, note) = {
         let host = &app.hosts[d.host];
         let Some(list) = host.procs.as_ref() else { return String::new() };
-        let order = app.sorted_procs(d.host, app.proc_sort);
+        let order = app.sorted_procs(d.host);
         let n = order.len();
         let pid_at = |i: usize| order.get(i).map(|&k| list.procs[k].pid);
         let mut sel = d.sel.min(n.saturating_sub(1));
@@ -91,12 +92,12 @@ pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) -> 
     fill(buf, 0, y, w, 1, " ", th.on_panel(Style::new()));
     let mut x = 0;
     let mut hits = TableHits { header_y: y, sorts: Vec::new(), top: y + 1, rows: 0 };
+    // ▼ largest (or last) first, ▲ ascending
+    let arrow = if app.proc_sort.descending() != app.proc_rev { th.g.desc } else { th.g.asc };
     for c in &cols {
-        if let Some(s) = c.sort {
-            hits.sorts.push((x, x + c.w + 1, s));
-        }
-        let active = c.sort == Some(app.proc_sort);
-        let label = if active { format!("{}{}", c.name, if th.ascii { "v" } else { "▼" }) } else { c.name.into() };
+        hits.sorts.push((x, x + c.w + 1, c.sort));
+        let active = c.sort == app.proc_sort;
+        let label = if active { format!("{}{arrow}", c.name) } else { c.name.into() };
         let st = th.on_panel(if active { th.bold(th.p.accent) } else { th.bold(th.p.muted) });
         if c.right {
             text_right(buf, x + c.w, y, &label, st);
@@ -105,7 +106,10 @@ pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) -> 
         }
         x += c.w + 1;
     }
-    text(buf, x, y, "COMMAND", th.on_panel(th.bold(th.p.muted)), w - x);
+    let cmd_active = app.proc_sort == ProcSort::Command;
+    let cmd_label = if cmd_active { format!("COMMAND{arrow}") } else { "COMMAND".into() };
+    text(buf, x, y, &cmd_label, th.on_panel(th.bold(if cmd_active { th.p.accent } else { th.p.muted })), w - x);
+    hits.sorts.push((x, w, ProcSort::Command));
     let cmd_x = x;
 
     let st = host.status(cx.now, cx.s.stale_after());
@@ -139,7 +143,7 @@ pub fn table(buf: &mut Buffer, cx: &Ctx, app: &App, y: i32, w: i32, ht: i32) -> 
     }
     let mem_total = host.frame.mem.map(|m| m[0]).unwrap_or(0.0);
     let vis = (ht - 1) as usize;
-    let order = app.sorted_procs(d.host, app.proc_sort);
+    let order = app.sorted_procs(d.host);
     for (row, &k) in order.iter().skip(d.offset).take(vis).enumerate() {
         let selected = d.offset + row == d.sel;
         proc_row(buf, th, &list.procs[k], &cols, cmd_x, y + 1 + row as i32, w, selected, mem_total);

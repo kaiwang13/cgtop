@@ -156,49 +156,121 @@ impl ClusterSummary {
     }
 }
 
-/// Process-list sort keys (largest first; PID ascending).
+/// Process-list sort keys, one per column.  Usage sorts largest first, names
+/// A→Z, PID, GPU index and state ascending; `reverse` flips that.  Processes
+/// without a value (no GPU, no VRAM) stay last either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcSort {
+    Pid,
+    User,
+    State,
+    Threads,
     Cpu,
     Mem,
+    GpuId,
     Gpu,
     Vram,
-    Pid,
+    Command,
 }
 
 impl ProcSort {
-    pub const ALL: [ProcSort; 5] = [ProcSort::Cpu, ProcSort::Mem, ProcSort::Gpu, ProcSort::Vram, ProcSort::Pid];
+    pub const ALL: [ProcSort; 10] = [
+        ProcSort::Pid,
+        ProcSort::User,
+        ProcSort::State,
+        ProcSort::Threads,
+        ProcSort::Cpu,
+        ProcSort::Mem,
+        ProcSort::GpuId,
+        ProcSort::Gpu,
+        ProcSort::Vram,
+        ProcSort::Command,
+    ];
+    /// What `s` cycles through; every column sorts with a click.
+    pub const CYCLE: [ProcSort; 5] = [ProcSort::Cpu, ProcSort::Mem, ProcSort::Gpu, ProcSort::Vram, ProcSort::Pid];
 
     pub fn name(self) -> &'static str {
         match self {
+            ProcSort::Pid => "pid",
+            ProcSort::User => "user",
+            ProcSort::State => "state",
+            ProcSort::Threads => "threads",
             ProcSort::Cpu => "cpu",
             ProcSort::Mem => "mem",
+            ProcSort::GpuId => "gpu-id",
             ProcSort::Gpu => "gpu",
             ProcSort::Vram => "vram",
-            ProcSort::Pid => "pid",
+            ProcSort::Command => "command",
         }
     }
 
+    /// Natural order: largest first for usage, ascending otherwise.
+    pub fn descending(self) -> bool {
+        matches!(self, ProcSort::Threads | ProcSort::Cpu | ProcSort::Mem | ProcSort::Gpu | ProcSort::Vram)
+    }
+
+    /// Next key of the `s` cycle (from any key).
     pub fn next(self) -> Self {
-        let i = Self::ALL.iter().position(|x| *x == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
+        match Self::CYCLE.iter().position(|x| *x == self) {
+            Some(i) => Self::CYCLE[(i + 1) % Self::CYCLE.len()],
+            None => Self::CYCLE[0],
+        }
     }
 }
 
-/// Row order (indices into `list.procs`) for a sort key; ties by PID.
-pub fn sort_procs(list: &ProcList, sort: ProcSort) -> Vec<usize> {
+/// "R" running first, then uninterruptible, zombie, stopped, sleeping, idle.
+fn state_rank(s: &str) -> u8 {
+    match s {
+        "R" => 0,
+        "D" => 1,
+        "Z" => 2,
+        "T" | "t" => 3,
+        "S" => 4,
+        "I" => 5,
+        _ => 6,
+    }
+}
+
+/// Row order (indices into `list.procs`): by `sort`, flipped by `reverse`;
+/// ties go to the busier process, then the lower PID.
+pub fn sort_procs(list: &ProcList, sort: ProcSort, reverse: bool) -> Vec<usize> {
+    use std::cmp::Ordering;
     let p = &list.procs;
-    let key = |i: usize| -> f64 {
-        match sort {
-            ProcSort::Cpu => p[i].cpu,
-            ProcSort::Mem => p[i].rss,
-            ProcSort::Gpu => p[i].gpu_util.unwrap_or(-1.0),
-            ProcSort::Vram => p[i].gpu_mem.unwrap_or(-1.0),
-            ProcSort::Pid => -(p[i].pid as f64),
-        }
-    };
+    let desc = sort.descending() != reverse;
+    let dir = |o: Ordering| if desc { o.reverse() } else { o };
+    let tie = |a: usize, b: usize| p[b].cpu.total_cmp(&p[a].cpu).then(p[a].pid.cmp(&p[b].pid));
     let mut idx: Vec<usize> = (0..p.len()).collect();
-    idx.sort_by(|&a, &b| key(b).total_cmp(&key(a)).then(p[a].pid.cmp(&p[b].pid)));
+    if matches!(sort, ProcSort::User | ProcSort::Command) {
+        let text: Vec<String> = p
+            .iter()
+            .map(|q| if sort == ProcSort::User { q.user.to_lowercase() } else { q.cmd.to_lowercase() })
+            .collect();
+        idx.sort_by(|&a, &b| dir(text[a].cmp(&text[b])).then_with(|| tie(a, b)));
+        return idx;
+    }
+    let key: Vec<Option<f64>> = p
+        .iter()
+        .map(|q| match sort {
+            ProcSort::Pid => Some(q.pid as f64),
+            ProcSort::State => Some(state_rank(&q.state) as f64),
+            ProcSort::Threads => Some(q.threads as f64),
+            ProcSort::Cpu => Some(q.cpu),
+            ProcSort::Mem => Some(q.rss),
+            ProcSort::GpuId => q.gpus.split(',').filter_map(|g| g.trim().parse::<u32>().ok()).min().map(f64::from),
+            ProcSort::Gpu => q.gpu_util,
+            ProcSort::Vram => q.gpu_mem.filter(|m| *m > 0.0),
+            ProcSort::User | ProcSort::Command => None,
+        })
+        .collect();
+    idx.sort_by(|&a, &b| {
+        let o = match (key[a], key[b]) {
+            (Some(x), Some(y)) => dir(x.total_cmp(&y)),
+            (Some(_), None) => Ordering::Less, // values before blanks, in both directions
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        };
+        o.then_with(|| tie(a, b))
+    });
     idx
 }
 
@@ -290,6 +362,42 @@ mod tests {
     }
 
     #[test]
+    fn every_column_sorts_both_ways() {
+        let p = |pid: u32, user: &str, state: &str, threads: u32, gpus: &str, vram: Option<f64>, cmd: &str| Proc {
+            pid,
+            user: user.into(),
+            state: state.into(),
+            threads,
+            gpus: gpus.into(),
+            gpu_mem: vram,
+            cmd: cmd.into(),
+            ..Default::default()
+        };
+        let list = ProcList {
+            total: 4,
+            procs: vec![
+                p(10, "erin", "S", 4, "", None, "/usr/bin/sshd -D"),
+                p(11, "Bob", "R", 60, "3", Some(4096.0), "python train.py"),
+                p(12, "alice", "D", 8, "0,1", Some(81920.0), "rsync -a"),
+                p(13, "bob", "S", 1, "", Some(0.0), "bash"),
+            ],
+            error: None,
+        };
+        let s = |k, rev| sort_procs(&list, k, rev);
+        assert_eq!(s(ProcSort::User, false), vec![2, 1, 3, 0], "A→Z, case-insensitive");
+        assert_eq!(s(ProcSort::User, true), vec![0, 1, 3, 2]);
+        assert_eq!(s(ProcSort::Command, false), vec![0, 3, 1, 2]);
+        assert_eq!(s(ProcSort::State, false), vec![1, 2, 0, 3], "running first");
+        assert_eq!(s(ProcSort::Threads, false), vec![1, 2, 0, 3]);
+        assert_eq!(s(ProcSort::GpuId, false), vec![2, 1, 0, 3], "by device, GPU-less last");
+        assert_eq!(s(ProcSort::GpuId, true), vec![1, 2, 0, 3]);
+        assert_eq!(s(ProcSort::Vram, false), vec![2, 1, 0, 3], "zero VRAM counts as none");
+        assert_eq!(s(ProcSort::Vram, true), vec![1, 2, 0, 3], "blanks stay last reversed");
+        assert!(ProcSort::Mem.descending() && !ProcSort::User.descending());
+        assert_eq!((ProcSort::User.next(), ProcSort::Vram.next()), (ProcSort::Cpu, ProcSort::Pid));
+    }
+
+    #[test]
     fn process_cells_and_order() {
         let p = |pid, cpu: f64, rss: f64, gpu: Option<f64>| Proc {
             pid,
@@ -304,9 +412,14 @@ mod tests {
             procs: vec![p(5, 10.0, 1e9, None), p(7, 1520.0, 3e9, Some(99.0)), p(9, 10.0, 2e9, None)],
             error: None,
         };
-        assert_eq!(sort_procs(&list, ProcSort::Cpu), vec![1, 0, 2], "ties by pid");
-        assert_eq!(sort_procs(&list, ProcSort::Mem), vec![1, 2, 0]);
-        assert_eq!(sort_procs(&list, ProcSort::Pid), vec![0, 1, 2]);
+        assert_eq!(sort_procs(&list, ProcSort::Cpu, false), vec![1, 0, 2], "ties by pid");
+        assert_eq!(sort_procs(&list, ProcSort::Mem, false), vec![1, 2, 0]);
+        assert_eq!(sort_procs(&list, ProcSort::Mem, true), vec![0, 2, 1]);
+        assert_eq!(sort_procs(&list, ProcSort::Pid, false), vec![0, 1, 2]);
+        assert_eq!(sort_procs(&list, ProcSort::Pid, true), vec![2, 1, 0]);
+        // processes without a GPU stay last, whichever the direction
+        assert_eq!(sort_procs(&list, ProcSort::Gpu, false)[0], 1);
+        assert_eq!(sort_procs(&list, ProcSort::Gpu, true)[0], 1);
         let c = ProcCells::of(&list.procs[1], 12e9);
         assert_eq!((c.cpu.as_str(), c.mem.as_str(), c.gpus.as_str()), ("1520", "25.0", "0,1"));
         assert_eq!(c.gpu_util, Some(("99".to_string(), 99.0)));

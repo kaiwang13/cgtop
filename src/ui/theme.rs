@@ -551,6 +551,9 @@ pub struct Glyphs {
     pub ellipsis: &'static str,
     pub vsep: &'static str,
     pub arrows: &'static str,
+    /// sort direction marks: descending, ascending
+    pub desc: &'static str,
+    pub asc: &'static str,
 }
 
 const UNICODE: Glyphs = Glyphs {
@@ -571,6 +574,8 @@ const UNICODE: Glyphs = Glyphs {
     ellipsis: "…",
     vsep: "│",
     arrows: "←↑↓→",
+    desc: "▼",
+    asc: "▲",
 };
 
 const ASCII: Glyphs = Glyphs {
@@ -591,6 +596,8 @@ const ASCII: Glyphs = Glyphs {
     ellipsis: "~",
     vsep: "|",
     arrows: "arrows",
+    desc: "v",
+    asc: "^",
 };
 
 /// Single-row glyphs stop at 3/4 height like the bars, so rows never merge.

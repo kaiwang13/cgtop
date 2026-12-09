@@ -28,9 +28,14 @@
 - History in braille (two samples per cell): dotted sparklines, area charts that
   fade towards the baseline, smoother per-GPU curves with a 50 % guide.
   `history = "blocks"` and `tabs = false` give the classic forms back.
-- Mouse: click to select, double-click for a server's details, click a column
-  header to sort or a process to select it, wheel to scroll; footer key hints are
-  buttons.  Only clicks and the wheel are reported; `--no-mouse` / `mouse = false`.
+- Mouse: click to select a server or a process, double-click for a server's
+  details, wheel to scroll;
+  footer key hints are buttons.  Only clicks and the wheel are reported;
+  `--no-mouse` / `mouse = false`.
+- Process sorting: a click on any column header sorts by it (memory, GPU%, VRAM,
+  GPU, user, command, state, threads, PID), a second click reverses it; ▼/▲ marks
+  the direction; `i` inverts from the keyboard.  Processes without a value stay
+  last, and a sort change shows the top of the list.
 - The demo simulates steady GPU load with periodic dips, like real training jobs.
 
 ## 1.0.0

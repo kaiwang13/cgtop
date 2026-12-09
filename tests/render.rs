@@ -126,32 +126,36 @@ fn details_show_the_card_with_processes_below() {
     assert_eq!(a.procs_ctl, vec![(0, true)], "details start the process lease");
     for &(w, h) in &[(32, 6), (60, 15), (80, 24), (120, 40), (200, 60)] {
         for sort in ProcSort::ALL {
-            a.proc_sort = sort;
+            a.sort_procs_by(sort);
+            assert_eq!((a.proc_sort, a.proc_rev), (sort, false));
             let text = render(&mut a, w, h);
             assert!(!text.contains("render error"), "{w}x{h} {sort:?}\n{text}");
             if w >= 80 {
                 let row = |s: &str| text.lines().position(|l| l.contains(s));
                 let (card, table) = (row("SHM"), row("COMMAND"));
                 assert!(card.is_some() && card < table, "card first, processes below: {w}x{h}\n{text}");
-                assert!(sort == ProcSort::Pid || text.contains("train.py"), "{w}x{h} {sort:?}\n{text}");
+                // usage and GPU sorts put the training jobs on top
+                let busy_first =
+                    matches!(sort, ProcSort::Cpu | ProcSort::Mem | ProcSort::Gpu | ProcSort::Vram | ProcSort::GpuId);
+                assert!(!busy_first || text.contains("train.py"), "{w}x{h} {sort:?}\n{text}");
                 assert!(text.contains("esc back") && text.contains(" processes"), "footer: {w}x{h}\n{text}");
             }
         }
     }
     // a tall screen keeps the history charts in the card above the processes
-    a.proc_sort = ProcSort::Cpu;
+    a.sort_procs_by(ProcSort::Cpu);
     let text = render(&mut a, 160, 50);
     let row = |s: &str| text.lines().position(|l| l.contains(s));
     assert!(row("GPU util %").is_some() && row("GPU util %") < row("COMMAND"), "{text}");
     // the selection stays visible while scrolling to the end of a long list
     key(&mut a, KeyCode::End);
     let _ = render(&mut a, 120, 30);
-    let n = a.sorted_procs(0, a.proc_sort).len();
+    let n = a.sorted_procs(0).len();
     let d = a.detail.clone().unwrap();
     assert_eq!(d.sel, n - 1);
     assert!(d.offset <= d.sel && d.sel < d.offset + d.page, "selection off screen: {d:?}");
     // sorted largest first
-    let order = a.sorted_procs(0, ProcSort::Cpu);
+    let order = a.sorted_procs(0);
     let cpu: Vec<f64> = order.iter().map(|&i| a.hosts[0].procs.as_ref().unwrap().procs[i].cpu).collect();
     assert!(cpu.windows(2).all(|w| w[0] >= w[1]));
     // → shows the next server and moves the lease; Esc goes back to the overview
@@ -190,7 +194,30 @@ fn mouse_clicks_wheel_and_buttons() {
     assert!(t.rows >= 5, "{t:?}");
     let gpu = t.sorts.iter().find(|s| s.2 == ProcSort::Gpu).unwrap();
     mouse(&mut a, left, gpu.0 + 1, t.header_y, t0);
-    assert_eq!(a.proc_sort, ProcSort::Gpu);
+    assert_eq!((a.proc_sort, a.proc_rev), (ProcSort::Gpu, false));
+    mouse(&mut a, left, gpu.0 + 1, t.header_y, t0);
+    assert_eq!((a.proc_sort, a.proc_rev), (ProcSort::Gpu, true), "the same header again reverses");
+    assert!(render(&mut a, 160, 45).contains("GPU%▲"), "the arrow shows the direction");
+    // every column header sorts
+    for key in ProcSort::ALL {
+        let hit = t.sorts.iter().find(|s| s.2 == key).unwrap_or_else(|| panic!("no header for {key:?}"));
+        mouse(&mut a, left, hit.0, t.header_y, t0);
+        assert_eq!((a.proc_sort, a.proc_rev), (key, false), "header click sorts by {key:?}");
+    }
+    // MEM% and RSS both sort by memory, largest first
+    let mem: Vec<_> = t.sorts.iter().filter(|s| s.2 == ProcSort::Mem).collect();
+    assert_eq!(mem.len(), 2);
+    mouse(&mut a, left, mem[1].0 + 2, t.header_y, t0);
+    let list = a.hosts[2].procs.clone().unwrap();
+    let rss: Vec<f64> = a.sorted_procs(2).iter().map(|&i| list.procs[i].rss).collect();
+    assert!(rss.windows(2).all(|w| w[0] >= w[1]), "{rss:?}");
+    let shot = render(&mut a, 160, 45);
+    assert!(shot.contains("MEM%▼") && shot.contains("RSS▼"), "{shot}");
+    // `i` inverts from the keyboard
+    a.on_key(ratatui::crossterm::event::KeyEvent::from(KeyCode::Char('i')), t0);
+    assert!(a.proc_rev);
+    mouse(&mut a, left, gpu.0 + 1, t.header_y, t0);
+    assert_eq!((a.proc_sort, a.proc_rev), (ProcSort::Gpu, false), "a new column starts in its natural order");
     mouse(&mut a, left, 30, t.top + 4, t0);
     let _ = render(&mut a, 160, 45);
     assert_eq!(a.detail.as_ref().unwrap().sel, 4);

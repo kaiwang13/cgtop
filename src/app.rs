@@ -129,6 +129,8 @@ pub struct App {
     pub detail: Option<Detail>,
     /// Process-list order; kept when switching servers.
     pub proc_sort: ProcSort,
+    /// Process list in the opposite of its key's natural order.
+    pub proc_rev: bool,
     /// Process-list leases to start / stop: (host id, wanted).
     pub procs_ctl: Vec<(usize, bool)>,
     /// Clickable regions of the last frame.
@@ -174,6 +176,7 @@ impl App {
             reconnect: Vec::new(),
             detail: None,
             proc_sort: ProcSort::Cpu,
+            proc_rev: false,
             procs_ctl: Vec::new(),
             hits: Hits::default(),
             last_click: None,
@@ -269,9 +272,30 @@ impl App {
         }
     }
 
-    /// Row order (indices into the host's process list) for a sort key.
-    pub fn sorted_procs(&self, host: usize, sort: ProcSort) -> Vec<usize> {
-        self.hosts.get(host).and_then(|h| h.procs.as_ref()).map(|l| view::sort_procs(l, sort)).unwrap_or_default()
+    /// Row order (indices into the host's process list) in the current sort.
+    pub fn sorted_procs(&self, host: usize) -> Vec<usize> {
+        let list = self.hosts.get(host).and_then(|h| h.procs.as_ref());
+        list.map(|l| view::sort_procs(l, self.proc_sort, self.proc_rev)).unwrap_or_default()
+    }
+
+    /// Sort the processes by `sort`; choosing the current key again reverses it.
+    pub fn sort_procs_by(&mut self, sort: ProcSort) {
+        if sort == self.proc_sort {
+            self.proc_rev = !self.proc_rev;
+        } else {
+            (self.proc_sort, self.proc_rev) = (sort, false);
+        }
+        self.flash_sort();
+    }
+
+    /// After a sort change: show the top of the list (data refreshes keep
+    /// following the selected process instead), and say how it is sorted.
+    fn flash_sort(&mut self) {
+        if let Some(d) = self.detail.as_mut() {
+            (d.sel, d.sel_pid, d.offset) = (0, None, 0);
+        }
+        let way = if self.proc_sort.descending() != self.proc_rev { "descending" } else { "ascending" };
+        self.flash(format!("processes by {}, {way}", self.proc_sort.name()));
     }
 
     /// Clicks select (a double-click opens a server's details; in the process
@@ -301,8 +325,7 @@ impl App {
             let sort = (y == t.header_y).then(|| t.sorts.iter().find(|s| (s.0..s.1).contains(&x)).map(|s| s.2));
             let row = (t.top..t.top + t.rows).contains(&y).then(|| (y - t.top) as usize);
             if let Some(Some(sort)) = sort {
-                self.proc_sort = sort;
-                self.flash(format!("processes sorted by {}", sort.name()));
+                self.sort_procs_by(sort);
             } else if let (Some(row), Some(d)) = (row, self.detail.as_mut()) {
                 d.sel = d.offset + row;
                 d.sel_pid = None; // the renderer pins the newly selected process
@@ -345,8 +368,12 @@ impl App {
             KeyCode::Char('?') | KeyCode::F(1) => self.help = true,
             KeyCode::Char('p') | KeyCode::Char(' ') => self.paused = !self.paused,
             KeyCode::Char('s') => {
-                self.proc_sort = self.proc_sort.next();
-                self.flash(format!("processes sorted by {}", self.proc_sort.name()));
+                (self.proc_sort, self.proc_rev) = (self.proc_sort.next(), false);
+                self.flash_sort();
+            }
+            KeyCode::Char('i') | KeyCode::Char('I') => {
+                self.proc_rev = !self.proc_rev;
+                self.flash_sort();
             }
             KeyCode::Char('r') => {
                 self.reconnect.push(host);
@@ -368,7 +395,7 @@ impl App {
                 }
             }
             nav => {
-                let n = self.sorted_procs(host, self.proc_sort).len() as i64;
+                let n = self.sorted_procs(host).len() as i64;
                 let Some(d) = self.detail.as_mut() else { return };
                 let step = match nav {
                     KeyCode::Up | KeyCode::Char('k') => -1,
