@@ -7,6 +7,13 @@ use ratatui::style::{Color, Style};
 use std::collections::VecDeque;
 use unicode_width::UnicodeWidthChar;
 
+/// Blends between two colours (a gauge's partial cell, a sparkline's fade with
+/// age) come in this many steps, so a long session draws from a fixed set of
+/// colours.  Terminals that cache every glyph and colour pair they render — the
+/// WebGL renderer of VS Code and Cursor — would otherwise keep growing that
+/// cache all day, and get slower with it.
+const FADE_STEPS: f64 = 8.0;
+
 pub fn cell(buf: &mut Buffer, x: i32, y: i32, sym: &str, st: Style) {
     let a = buf.area;
     if x < a.x as i32 || y < a.y as i32 || x >= a.right() as i32 || y >= a.bottom() as i32 {
@@ -140,6 +147,8 @@ pub fn bar(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, frac: Option<f6
         if i < full {
             cell(buf, x + i, y, &th.bar, th.fg(pos));
         } else if i == full && part >= 0.12 {
+            // in eighths, like the glyphs: a fixed set of colours (see `FADE_STEPS`)
+            let part = (part * FADE_STEPS).round() / FADE_STEPS;
             let mix = |a: u8, t: u8| (t as f64 + (a as f64 - t as f64) * part) as u8;
             let c = (mix(pos.0, th.p.track.0), mix(pos.1, th.p.track.1), mix(pos.2, th.p.track.2));
             cell(buf, x + i, y, &th.bar, th.fg(c));
@@ -317,6 +326,7 @@ pub fn spark_vals(buf: &mut Buffer, th: &Theme, x: i32, y: i32, w: i32, vals: &[
     }
     for (i, v) in vals[vals.len() - n..].iter().enumerate() {
         let age = if n > 1 { 1.0 - i as f64 / (n - 1) as f64 } else { 0.0 }; // 1 = oldest
+        let age = (age * FADE_STEPS).round() / FADE_STEPS;
         let (g, st) = history_level(th, *v as f64 / 100.0, m, age);
         cell(buf, x + pad + i as i32, y, g, st);
     }
