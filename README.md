@@ -221,6 +221,11 @@ cgtop ──┬─ ssh host1 'sh -s' ◄─ bootstrap ─► collector (in memor
   while CPU and RAM keep flowing.
 * Errors are actionable: unknown host key, auth failure, DNS, refused, no route, timeout.
 * The terminal is always restored: on quit, error, panic, SIGTERM/SIGHUP, and Ctrl-Z/`fg`.
+* **A slow terminal never falls behind.** A frame goes out only once the terminal has
+  processed the previous one, so a busy VS Code or Cursor window, or a slow link, always
+  gets the current state, never a backlog of old frames. A terminal that stops reading
+  (its window asleep or disconnected) never blocks cgtop: keys and quitting keep
+  working and memory stays flat.
 
 ### Footprint (measured: 5 servers × 8 H100, 1 s interval)
 

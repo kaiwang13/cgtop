@@ -95,6 +95,8 @@ pub enum AppEvent {
     Host(usize, HostEvent),
     Input(Event),
     Signal(i32),
+    /// The terminal took the last output: a frame held back can be drawn now.
+    TermReady,
 }
 
 /// Navigation geometry of the last drawn layout.
@@ -251,6 +253,7 @@ impl App {
                 self.quit = true;
                 Dirty::Input
             }
+            AppEvent::TermReady => Dirty::None,
         }
     }
 
@@ -481,9 +484,19 @@ impl App {
 }
 
 /// Interactive loop: render on input immediately, on data at most every
-/// `min(interval/2, 0.5 s)`, otherwise once a second (8×/s while connecting).
-pub fn run_tui(mut app: App, rx: Receiver<AppEvent>, mut workers: Workers, mouse: bool) -> anyhow::Result<()> {
-    let mut tui = Tui::enter(mouse)?;
+/// `min(interval/2, 0.5 s)`, otherwise once a second (8×/s while connecting) —
+/// whenever the terminal is ready for a frame; until then events keep being
+/// handled and the next frame shows the state of that moment.  `wake` must
+/// deliver an `AppEvent::TermReady` (it is called when the terminal took a
+/// frame or answered for one).
+pub fn run_tui(
+    mut app: App,
+    rx: Receiver<AppEvent>,
+    mut workers: Workers,
+    mouse: bool,
+    wake: impl Fn() + Send + 'static,
+) -> anyhow::Result<()> {
+    let mut tui = Tui::enter(mouse, wake)?;
     let result = (|| -> anyhow::Result<()> {
         let mut last = Instant::now() - Duration::from_secs(10);
         let mut dirty = Dirty::Input;
@@ -492,16 +505,27 @@ pub fn run_tui(mut app: App, rx: Receiver<AppEvent>, mut workers: Workers, mouse
             let now = Instant::now();
             let period = if app.any_connecting() { Duration::from_millis(125) } else { Duration::from_secs(1) };
             let since = now - last;
+            let mut held = false;
             if dirty == Dirty::Input || since >= period || (dirty == Dirty::Data && since >= gap) {
                 if std::mem::take(&mut app.redraw) {
-                    tui.clear()?;
+                    tui.clear();
                 }
-                tui.draw(|buf, area| ui::draw(&mut app, buf, area, now))?;
-                last = now;
-                dirty = Dirty::None;
+                if tui.draw(|buf, area| ui::draw(&mut app, buf, area, now))? {
+                    last = now;
+                    dirty = Dirty::None;
+                } else {
+                    // the terminal is still taking the previous frame (slow, or not
+                    // reading at all): keep handling events; TermReady brings us back
+                    held = true;
+                    dirty = dirty.max(Dirty::Data);
+                }
             }
             let due = if dirty == Dirty::Data { gap } else { period };
-            let wait = due.saturating_sub(last.elapsed()).clamp(Duration::from_millis(5), Duration::from_millis(500));
+            let wait = if held {
+                Duration::from_millis(500)
+            } else {
+                due.saturating_sub(last.elapsed()).clamp(Duration::from_millis(5), Duration::from_millis(500))
+            };
             match rx.recv_timeout(wait) {
                 Ok(ev) => {
                     dirty = dirty.max(app.handle(ev, Instant::now()));

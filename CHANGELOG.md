@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+**Fixed: lag and freezes in VS Code and Cursor**
+- Frames are paced by the terminal: each ends with a status query, and the next one
+  goes out only once the terminal has answered, i.e. processed the previous one.  A
+  terminal that falls behind gets the current state instead of working through a
+  backlog of old frames first (VS Code and Cursor buffer up to 100,000 characters:
+  10–18 s behind in tests with a slow client, now 0–1.5 s).
+- A terminal that stops reading (window asleep, client disconnected) no longer blocks
+  cgtop: output has a thread of its own, keys, signals and quitting keep working, and
+  memory stays flat.  Before, server data piled up (about 1.3 GB a day with five
+  servers) and cgtop ignored `q`, SIGHUP and SIGTERM until the terminal read again,
+  even after its tab was closed.
+- Gauge ends and sparkline fades blend in eighths, so long sessions draw from a fixed
+  set of colours; GPU-rendered terminals keep a small glyph cache instead of one that
+  grows all day.
+- cgtop reads keyboard and mouse input itself, to see the terminal's answers; keys and
+  clicks work as before.
+
 ## 1.0.0 (2026-12-09)
 
 First stable release.

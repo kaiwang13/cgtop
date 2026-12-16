@@ -126,14 +126,18 @@ fn main() -> ExitCode {
     match std::panic::catch_unwind(|| run(cli)) {
         Ok(Ok(code)) => code,
         Ok(Err(e)) => {
-            term::restore();
-            eprintln!("cgtop: {e:#}");
+            logf!("exit: {e:#}");
+            // a terminal that stopped reading would block the message forever
+            if term::restore() {
+                eprintln!("cgtop: {e:#}");
+            }
             ExitCode::from(1)
         }
         Err(_) => {
-            term::restore();
             let msg = term::PANIC_MSG.lock().ok().and_then(|m| m.clone()).unwrap_or_default();
-            eprintln!("cgtop: internal error — please report it.\n{msg}");
+            if term::restore() {
+                eprintln!("cgtop: internal error — please report it.\n{msg}");
+            }
             ExitCode::from(101)
         }
     }
@@ -213,8 +217,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         return run_once(app, rx, workers, cli.wait, cli.size);
     }
     spawn_input(tx.clone());
-    spawn_signals(tx)?;
-    app::run_tui(app, rx, workers, !cli.no_mouse && fc.mouse.unwrap_or(true))?;
+    spawn_signals(tx.clone())?;
+    let wake = move || {
+        let _ = tx.send(AppEvent::TermReady);
+    };
+    app::run_tui(app, rx, workers, !cli.no_mouse && fc.mouse.unwrap_or(true), wake)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -253,30 +260,29 @@ fn resolve_hosts(cli: &Cli, fc: &FileConfig) -> Result<(Vec<HostSpec>, String)> 
     Ok((specs, note))
 }
 
+/// Keys and mouse go to the app; a terminal that went away counts as SIGHUP.
 fn spawn_input(tx: mpsc::Sender<AppEvent>) {
-    let _ = std::thread::Builder::new().name("ct-input".into()).spawn(move || {
-        loop {
-            match ratatui::crossterm::event::read() {
-                Ok(ev) => {
-                    if tx.send(AppEvent::Input(ev)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    let _ = tx.send(AppEvent::Signal(libc::SIGHUP)); // terminal is gone
-                    break;
-                }
-            }
-        }
-    });
+    let gone = tx.clone();
+    cgtop::input::spawn(
+        move |ev| tx.send(AppEvent::Input(ev)).is_ok(),
+        move || {
+            let _ = gone.send(AppEvent::Signal(libc::SIGHUP));
+        },
+    );
 }
 
 fn spawn_signals(tx: mpsc::Sender<AppEvent>) -> Result<()> {
-    use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM};
-    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGCONT])?;
+    use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT, SIGQUIT, SIGCONT, SIGWINCH])?;
     std::thread::Builder::new().name("ct-signals".into()).spawn(move || {
         for sig in signals.forever() {
-            if tx.send(AppEvent::Signal(sig)).is_err() {
+            let ev = if sig == SIGWINCH {
+                let (w, h) = ratatui::crossterm::terminal::size().unwrap_or_default();
+                AppEvent::Input(ratatui::crossterm::event::Event::Resize(w, h))
+            } else {
+                AppEvent::Signal(sig)
+            };
+            if tx.send(ev).is_err() {
                 break;
             }
         }

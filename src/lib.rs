@@ -13,6 +13,7 @@
 //! ```
 pub mod app;
 pub mod data;
+pub mod input;
 pub mod logx;
 pub mod snapshot;
 pub mod term;
