@@ -1,6 +1,6 @@
 [package]
 name = "cgtop"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Live CPU, RAM, /dev/shm, GPU and VRAM of every server in a cluster, on one screen"

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 (2026-12-16)
 
 **Fixed: lag and freezes in VS Code and Cursor**
 - Frames are paced by the terminal: each ends with a status query, and the next one

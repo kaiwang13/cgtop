@@ -66,8 +66,8 @@ Download the package or tarball from the [latest release](https://github.com/kai
 
 | | |
 |---|---|
-| Debian / Ubuntu | `sudo apt install ./cgtop_1.0.0_amd64.deb` |
-| any Linux (static binary) | `tar xzf cgtop-1.0.0-x86_64-unknown-linux-musl.tar.gz && cp cgtop-*/cgtop ~/.local/bin/` |
+| Debian / Ubuntu | `sudo apt install ./cgtop_1.0.1_amd64.deb` |
+| any Linux (static binary) | `tar xzf cgtop-1.0.1-x86_64-unknown-linux-musl.tar.gz && cp cgtop-*/cgtop ~/.local/bin/` |
 | from source | `cargo install --git https://github.com/kaiwang13/cgtop` (Rust ≥ 1.85) |
 
 Requirements: password-less SSH to each server (`ssh <host> true` must work without
